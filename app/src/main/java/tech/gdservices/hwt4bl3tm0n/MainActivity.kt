@@ -1,0 +1,134 @@
+package tech.gdservices.hwt4bl3tm0n
+
+import android.content.res.Configuration
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Card as M3Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+
+internal val Pixel = FontFamily(Font(R.font.boldpixels))
+private val LabelColor = Color.White.copy(alpha = 0.75f)
+
+// continuous hue: 120 (green) at 0 % to 0 (red) at 100 %
+private fun levelColor(p: Float?) =
+    if (p == null) Color.Gray else Color.hsv(120f * (1f - p.coerceIn(0f, 100f) / 100f), 0.8f, 0.9f)
+
+internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else "%.1f%s".format(v, unit)
+
+private enum class Mode { FILLED, ECG, GRAFANA }
+
+class MainActivity : ComponentActivity() {
+    private val vm: DashboardViewModel by viewModels {
+        viewModelFactory { initializer { DashboardViewModel(LocalMetricSource(applicationContext)) } }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Dashboard(vm)
+            }
+        }
+    }
+}
+
+// near-square cells: <=4 cards 2x2, <=6 cards 3x2, else 3x3 (columns x rows); portrait swaps the axes
+private fun gridSize(n: Int, landscape: Boolean): Pair<Int, Int> {
+    val (cols, rows) = when { n <= 4 -> 2 to 2; n <= 6 -> 3 to 2; else -> 3 to 3 }
+    return if (landscape) cols to rows else rows to cols
+}
+
+@Composable
+private fun Dashboard(vm: DashboardViewModel) {
+    val cards by vm.cards.collectAsStateWithLifecycle()
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val (cols, rows) = gridSize(cards.size, landscape)
+    val gap = Arrangement.spacedBy(12.dp)
+    var mode by rememberSaveable { mutableStateOf(0) }
+    CompositionLocalProvider(LocalFrame provides rememberFrameTicker()) { Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .clickable(remember { MutableInteractionSource() }, indication = null) { mode = (mode + 1) % Mode.entries.size }
+            .statusBarsPadding().padding(12.dp),
+        gap
+    ) {
+        for (r in 0 until rows) Row(Modifier.weight(1f).fillMaxWidth(), gap) {
+            for (c in 0 until cols) {
+                val card = cards.getOrNull(r * cols + c)
+                if (card != null) MetricCard(card, Modifier.weight(1f).fillMaxSize(), compact = rows > 1, Mode.entries[mode])
+                else Spacer(Modifier.weight(1f))
+            }
+        }
+    } }
+}
+
+@Composable
+private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: Mode) {
+    val m = card.metric
+    val color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max })
+    M3Card(modifier) {
+        Column(Modifier.padding(if (compact) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(m.label, fontSize = if (compact) 18.sp else 26.sp, fontFamily = Pixel)
+                Spacer(Modifier.weight(1f))
+                Text(m.value?.let { fmt(it, m.unit) } ?: "n/a", fontSize = if (compact) 40.sp else 72.sp, fontFamily = Pixel, color = color)
+            }
+            if (m.max != null) Row(Modifier.fillMaxWidth().height(10.dp)) {
+                m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                m.segments.filter { it.legend }.forEach {
+                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.2f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel)
+                }
+            }
+            val chart = Modifier.weight(1f).fillMaxWidth()
+            if (mode == Mode.GRAFANA) GrafanaChart(card, chart) else Chart(card, filled = mode == Mode.FILLED, chart)
+        }
+    }
+}

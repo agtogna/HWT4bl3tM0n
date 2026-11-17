@@ -1,0 +1,24 @@
+package tech.gdservices.hwt4bl3tm0n
+
+import kotlinx.coroutines.flow.Flow
+
+/** One stacked part of a metric; color is ARGB. Segments stack bottom to top; chart=false keeps it in bar/legend only, legend=false keeps it in the bar only. */
+data class Segment(val name: String, val value: Float, val color: Long, val chart: Boolean = true, val legend: Boolean = true)
+
+/**
+ * value is the big number in [unit], null when it cannot be read right now.
+ * max is the fixed axis maximum (100 for %), null = auto-scale.
+ */
+data class Metric(
+    val id: String,
+    val label: String,
+    val value: Float?,
+    val unit: String = "%",
+    val max: Float? = 100f,
+    val segments: List<Segment> = emptyList(),
+)
+
+/** Swap this to feed the dashboard from somewhere else (remote host, etc.). */
+interface MetricSource {
+    fun metrics(): Flow<List<Metric>>
+}
