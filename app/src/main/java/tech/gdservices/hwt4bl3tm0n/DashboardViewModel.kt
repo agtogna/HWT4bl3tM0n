@@ -4,16 +4,17 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.stateIn
 
 const val INTERVAL_S = 0.5
 const val WINDOW_MS = 60_000L
 const val SLOTS = (WINDOW_MS / (INTERVAL_S * 1000)).toInt()
+const val SAVE_MS = 5_000L
 
 /** cum[j] = running stack total up to and including the j-th chart segment (just its own value when the metric is not stacked). */
 class Sample(val cum: FloatArray)
@@ -43,13 +44,44 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
     Card(m, segs, slots, c.head, t, c.seq, c.yMax(), peaksOf(old?.peaks.orEmpty(), m.segments))
 }
 
-class DashboardViewModel(source: MetricSource, private val store: CardStore? = null) : ViewModel() {
-    // not scan(seed): that would emit the seed itself, with placeholder metrics, before the first live sample
-    val cards: StateFlow<List<Card>> = flow {
-        var acc = store?.load().orEmpty()
-        source.metrics().collect { list -> acc = nextCards(acc, list, SystemClock.uptimeMillis()); emit(acc) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+class DashboardViewModel(private val source: MetricSource, private val store: CardStore? = null) : ViewModel() {
+    private var acc = store?.load().orEmpty()
+    private val _cards = MutableStateFlow<List<Card>>(emptyList())
+    val cards: StateFlow<List<Card>> = _cards.asStateFlow()
+    private var metricsJob: Job? = null
+    private var lastSave = 0L
+    // conflated: only the newest snapshot is written, and one writer keeps writes in order
+    private val saves = Channel<List<Card>>(Channel.CONFLATED)
 
-    // a kill gives no callback, so save every few seconds
-    init { store?.let { s -> viewModelScope.launch(Dispatchers.IO) { while (true) { delay(5000); s.save(cards.value) } } } }
+    // the async writer and the sync save in stop() share this lock; savedSeq keeps an older snapshot from overwriting a newer one
+    private val saveLock = Any()
+    private var savedSeq = -1L
+
+    init { viewModelScope.launch(Dispatchers.IO) { for (snap in saves) write(snap) } }
+
+    private fun write(snap: List<Card>) = synchronized(saveLock) {
+        val v = snap.maxOfOrNull { it.seq } ?: -1L
+        if (v > savedSeq) { store?.save(snap); savedSeq = v }
+    }
+
+    /** Starts the metric loop; called from onResume. */
+    fun start() {
+        if (metricsJob != null) return
+        metricsJob = viewModelScope.launch {
+            source.metrics().collect { list ->
+                acc = nextCards(acc, list, SystemClock.uptimeMillis())
+                _cards.value = acc
+                // save only while samples arrive, at most every SAVE_MS
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSave >= SAVE_MS) { lastSave = now; saves.trySend(acc) }
+            }
+        }
+    }
+
+    /** Stops the metric loop and saves; called from onStop and onDestroy. */
+    fun stop() {
+        metricsJob?.cancel()
+        metricsJob = null
+        write(acc) // sync: finishes before the activity can die
+    }
 }

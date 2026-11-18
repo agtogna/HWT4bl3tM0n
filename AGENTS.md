@@ -6,6 +6,8 @@ Android tablet dashboard (Kotlin, Jetpack Compose). Package `tech.gdservices.hwt
 
 Needs JDK 17 (Gradle 8.10.2 rejects newer JDKs) and Android SDK platform 35. See [README.md](README.md).
 
+Before the first build in a session, check that `JAVA_HOME` points to a real JDK 17 (`ls -d` the path, or `$JAVA_HOME/bin/java -version`). The JDK patch version changes, so a hardcoded path can go stale; find the installed one (e.g. `ls -d /home/linuxbrew/.linuxbrew/Cellar/openjdk@17/*`) and use that.
+
 ```bash
 JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```

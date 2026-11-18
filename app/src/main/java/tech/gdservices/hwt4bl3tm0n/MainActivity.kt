@@ -98,6 +98,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() { super.onResume(); vm.start() }
+    override fun onStop() { vm.stop(); super.onStop() }
+    override fun onDestroy() { vm.stop(); super.onDestroy() }
 }
 
 // near-square cells: <=4 cards 2x2, <=6 cards 3x2, else 3x3 (columns x rows); portrait swaps the axes
