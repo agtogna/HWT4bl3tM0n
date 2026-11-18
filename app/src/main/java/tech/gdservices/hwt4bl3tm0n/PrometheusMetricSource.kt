@@ -127,22 +127,20 @@ internal fun promMem(kb: Map<String, Long>): Metric {
 
 private val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chipset", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
 private val TEMP_COLORS = mapOf("CPU" to RED, "Chipset" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
-private val FAN_COLORS = listOf(BLUE, PURPLE, CYAN, PINK, YELLOW)
+private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 
-/** TEMP: the hottest sensor is the one charted ("max"); per-group values only fill the legend, as nextCards stacks every chart segment. Null when no sensor. */
+/** TEMP: the big number is the hottest sensor; every sensor group is its own unstacked line. Null when no sensor. */
 internal fun promTemps(t: Map<String, Float>): Metric {
     val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { it in chips.split('|') }.values.maxOrNull()?.let { name to it } }
     val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
-    return Metric("temp", "TEMP", hot, " C", 100f, bar = false, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n), chart = false) } +
-        Segment("max", hot, ORANGE, legend = false))
+    return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
 }
 
-/** FAN: the fastest of all fans is charted ("max"); the first 3 by key are listed, legend-only. Null when no fan. */
+/** FAN: the big number is the fastest fan; every fan is its own unstacked line, the first 3 by key are listed. Null when no fan. */
 internal fun promFans(f: Map<String, Float>): Metric {
-    val fans = f.toSortedMap().entries.take(3)
+    val fans = f.toSortedMap().entries
     val top = f.values.maxOrNull() ?: return Metric("fan", "FAN", null, " RPM", null)
-    return Metric("fan", "FAN", top, " RPM", null, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], chart = false) } +
-        Segment("max", top, BLUE, legend = false))
+    return Metric("fan", "FAN", top, " RPM", null, stacked = false, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], legend = i < 3) })
 }
 
 private fun unreadable(off: Boolean = false) = listOf(

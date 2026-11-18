@@ -43,7 +43,7 @@ Run: `JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec
 Expected: BUILD SUCCESSFUL.
 
 - [ ] **Step 4: Verify on the tablet.** Follow AGENTS.md "Manual test". With the app polling, run `ss -tn state established '( sport = :9100 )'` on the PC.
-Expected: one connection from the tablet IP whose remote port stays the same across several seconds, and the server log shows the same remote port per request line. Then stop the server and restart it: cards go `n/a`, then recover.
+Expected: one connection from the tablet IP whose remote port stays the same across several seconds,. Then stop the server and restart it: cards go `n/a`, then recover.
 
 - [ ] **Step 5: Commit**
 

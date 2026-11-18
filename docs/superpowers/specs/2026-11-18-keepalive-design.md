@@ -17,7 +17,7 @@ The tablet polls `/metrics` every 0.5 s and opens a new TCP connection each time
 - Scan probes keep `disconnect()`: each hits a different host, pooling would hold up to 254 idle sockets.
 - Server unchanged: Node's default 5 s keep-alive idle timeout exceeds the 0.5 s poll.
 - Failure detection unchanged: a stale or dead socket makes `fetch()` return null, so the existing `fails`/backoff path applies. After a backoff over 5 s the server has dropped the idle socket, so the first poll may fail once on a fresh connect; the loop treats that as a normal drop.
-- Verify on the tablet: one ESTABLISHED connection persists across polls (`ss -tn` on the PC, or a constant remote port in the server's request log).
+- Verify on the tablet: one ESTABLISHED connection persists across polls (`ss -tn` on the PC).
 
 ## Left to the builder
 How `fetch()` tells scan from poll (a flag parameter is fine).

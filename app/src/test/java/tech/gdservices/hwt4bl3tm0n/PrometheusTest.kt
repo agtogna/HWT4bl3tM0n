@@ -153,20 +153,19 @@ class HostileInputTest {
         org.junit.Assert.assertEquals(70f, g.value!!, 0f)
         org.junit.Assert.assertEquals(listOf("CPU", "Chipset", "GPU", "Disk"), g.segments.filter { it.legend }.map { it.name })
     }
-    @org.junit.Test fun tempsOnlyOneChartSegment() {
+    @org.junit.Test fun tempsEveryGroupIsAnUnstackedChartLine() {
         val m = promTemps(mapOf("coretemp" to 45f, "nvme" to 35f))
-        val c = m.segments.filter { it.chart }
-        org.junit.Assert.assertEquals(1, c.size); org.junit.Assert.assertEquals(m.value!!, c[0].value, 0f)
+        org.junit.Assert.assertFalse(m.stacked)
+        org.junit.Assert.assertEquals(listOf(45f, 35f), m.segments.filter { it.chart }.map { it.value })
     }
-    @org.junit.Test fun fansFastestWinsCapsAtThreeAndEmptyIsNull() {
+    @org.junit.Test fun fansEveryFanIsChartedLegendCapsAtThreeAndEmptyIsNull() {
         val m = promFans(mapOf("a" to 100f, "b" to 300f))
         org.junit.Assert.assertEquals(300f, m.value!!, 0f); org.junit.Assert.assertNull(m.max)
-        org.junit.Assert.assertEquals(" RPM", m.unit)
-        org.junit.Assert.assertEquals(1, m.segments.count { it.chart })
-        org.junit.Assert.assertEquals(3, promFans(('a'..'f').associate { "$it" to 10f }).segments.count { it.legend })
+        org.junit.Assert.assertEquals(" RPM", m.unit); org.junit.Assert.assertFalse(m.stacked)
+        org.junit.Assert.assertEquals(listOf(100f, 300f), m.segments.filter { it.chart }.map { it.value })
         val six = promFans(('a'..'f').associate { "$it" to if (it == 'f') 900f else 10f })
+        org.junit.Assert.assertEquals(3, six.segments.count { it.legend }); org.junit.Assert.assertEquals(6, six.segments.count { it.chart })
         org.junit.Assert.assertEquals(900f, six.value!!, 0f)
-        org.junit.Assert.assertEquals(900f, six.segments.single { it.chart }.value, 0f)
         org.junit.Assert.assertNull(promFans(emptyMap()).value); org.junit.Assert.assertNull(promTemps(emptyMap()).value)
     }
     @org.junit.Test fun fmtUnits() {

@@ -186,7 +186,7 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 m.segments.filter { it.legend }.forEach {
-                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.2f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             val chart = Modifier.weight(1f).fillMaxWidth()

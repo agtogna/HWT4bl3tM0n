@@ -12,7 +12,7 @@ const val INTERVAL_S = 0.5
 const val WINDOW_MS = 60_000L
 const val SLOTS = (WINDOW_MS / (INTERVAL_S * 1000)).toInt()
 
-/** cum[j] = running stack total up to and including the j-th chart segment. */
+/** cum[j] = running stack total up to and including the j-th chart segment (just its own value when the metric is not stacked). */
 class Sample(val cum: FloatArray)
 
 /**
@@ -29,7 +29,7 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
     val head = old?.head ?: 0
     slots[head] = if (m.value == null || m.segments.isEmpty()) null else {
         var run = 0f
-        Sample(m.segments.filter { it.chart }.map { run += it.value; run }.toFloatArray())
+        Sample(m.segments.filter { it.chart }.map { if (m.stacked) { run += it.value; run } else it.value }.toFloatArray())
     }
     Card(m, segs, slots, (head + 1) % SLOTS, t, (old?.seq ?: -1L) + 1)
 }

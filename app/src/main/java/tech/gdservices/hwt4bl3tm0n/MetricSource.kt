@@ -18,6 +18,7 @@ data class Metric(
     val segments: List<Segment> = emptyList(),
     val off: Boolean = false,
     val bar: Boolean = max != null, // stacked share bar; only meaningful when the segments sum to max
+    val stacked: Boolean = true, // false: every chart segment is its own line from zero, not stacked on the previous
 )
 
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */

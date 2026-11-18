@@ -58,7 +58,7 @@ internal fun niceMax(v: Float): Float {
 internal fun Card.yMax(): Float {
     metric.max?.let { return it }
     var peak = 0f
-    for (s in slots) if (s != null && s.cum.isNotEmpty()) peak = maxOf(peak, s.cum.last())
+    for (s in slots) if (s != null && s.cum.isNotEmpty()) for (v in s.cum) peak = maxOf(peak, v)
     return niceMax(peak * 1.05f)
 }
 
@@ -66,10 +66,10 @@ internal fun Card.yTicks(yMax: Float) =
     if (metric.max != null) listOf(0f, .25f, .5f, .75f, 1f).map { it * yMax } else listOf(0f, yMax / 2, yMax)
 
 /** Per chart segment: fill, glowing outline and dot colors, bright for the current sweep and dim for the previous one. */
-private class Lines(colors: List<Color>, filled: Boolean) {
+private class Lines(colors: List<Color>, filled: Boolean, stacked: Boolean) {
     val count = colors.size
-    val fill = colors
-    val oldFill = colors.map { it.copy(alpha = 0.35f) }
+    val fill = if (stacked) colors else colors.map { it.copy(alpha = 0.4f) } // unstacked areas overlap, so translucent: they add up where they meet
+    val oldFill = colors.map { it.copy(alpha = if (stacked) 0.35f else 0.15f) }
     val line = if (filled) colors.map { lerp(it, Color.White, 0.35f) } else colors // lighter, so the outline shows against its own fill
     val glow = colors.map { it.copy(alpha = 0.25f) }
     val oldLine = line.map { it.copy(alpha = 0.3f) }
@@ -214,7 +214,7 @@ fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
     val d = LocalDensity.current.density
     val p = remember(d) { Pen(d) }
     val m = card.metric
-    val lines = remember(card.colorsKey(), filled) { Lines(card.chartColors(), filled) }
+    val lines = remember(card.colorsKey(), filled, m.stacked) { Lines(card.chartColors(), filled, m.stacked) }
     // first card of this sweep (or of this composition): slots from its head on are still the previous sweep, so the old layer re-records once per sweep
     val old = remember(card.sweep()) { card }
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
