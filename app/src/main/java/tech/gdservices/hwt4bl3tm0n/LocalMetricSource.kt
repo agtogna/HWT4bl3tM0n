@@ -39,21 +39,37 @@ internal fun parseDiskstats(lines: Sequence<String>): LongArray? =
     lines.map { it.trim().split(WS) }.firstOrNull { it.size > 9 && it[2] == "mmcblk0" }
         ?.let { longArrayOf(it[5].toLong(), it[9].toLong()) }
 
+internal fun cpu(prev: CpuTimes?, cur: CpuTimes?): Metric {
+    val s = (if (prev != null && cur != null) cpuSplit(prev, cur) else null)
+        ?: return Metric("cpu", "CPU", null)
+    return Metric("cpu", "CPU", 100f - s[3], segments = listOf(
+        Segment("sys", s[1], RED), Segment("usr", s[0], GREEN),
+        Segment("iow", s[2], ORANGE), Segment("idle", s[3], GREY, chart = false, legend = false),
+    ))
+}
+
+internal fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
+    if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null)
+    fun mbs(c: Long, p: Long) = ((c - p) * 512f / 1e6f / secs).coerceAtLeast(0f)
+    val r = mbs(cur[0], prev[0])
+    val w = mbs(cur[1], prev[1])
+    return Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
+}
+
+internal fun net(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
+    if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null)
+    fun kbs(c: Long, p: Long) = ((c - p) / 1000f / secs).coerceAtLeast(0f)
+    val d = kbs(cur[0], prev[0])
+    val u = kbs(cur[1], prev[1])
+    return Metric("net", "NET", d + u, " KB/s", null, listOf(Segment("down", d, YELLOW), Segment("up", u, MAGENTA)))
+}
+
 class LocalMetricSource(private val context: Context) : MetricSource {
 
     // shortcut: /proc/stat is blocked for apps on API 26+; fine for this API 24 tablet, use a remote source beyond that
     private fun readCpu(): CpuTimes? = runCatching {
         File("/proc/stat").bufferedReader().use { parseCpuLine(it.readLine()) }
     }.getOrNull()
-
-    private fun cpu(prev: CpuTimes?, cur: CpuTimes?): Metric {
-        val s = (if (prev != null && cur != null) cpuSplit(prev, cur) else null)
-            ?: return Metric("cpu", "CPU", null)
-        return Metric("cpu", "CPU", 100f - s[3], segments = listOf(
-            Segment("sys", s[1], RED), Segment("usr", s[0], GREEN),
-            Segment("iow", s[2], ORANGE), Segment("idle", s[3], GREY, chart = false, legend = false),
-        ))
-    }
 
     private fun mem(): Metric = runCatching {
         val kb = parseMeminfo(File("/proc/meminfo").readLines())
@@ -74,26 +90,10 @@ class LocalMetricSource(private val context: Context) : MetricSource {
 
     private fun readDisk(): LongArray? = runCatching { File("/proc/diskstats").useLines(block = ::parseDiskstats) }.getOrNull()
 
-    private fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
-        if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null)
-        fun mbs(c: Long, p: Long) = ((c - p) * 512f / 1e6f / secs).coerceAtLeast(0f)
-        val r = mbs(cur[0], prev[0])
-        val w = mbs(cur[1], prev[1])
-        return Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
-    }
-
     /** Cumulative bytes [received, sent] over all non-loopback interfaces. */
     private fun readNet(): LongArray? =
         longArrayOf(TrafficStats.getTotalRxBytes(), TrafficStats.getTotalTxBytes())
             .takeIf { it.all { v -> v != TrafficStats.UNSUPPORTED.toLong() } }
-
-    private fun net(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
-        if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null)
-        fun kbs(c: Long, p: Long) = ((c - p) / 1000f / secs).coerceAtLeast(0f)
-        val d = kbs(cur[0], prev[0])
-        val u = kbs(cur[1], prev[1])
-        return Metric("net", "NET", d + u, " KB/s", null, listOf(Segment("down", d, YELLOW), Segment("up", u, MAGENTA)))
-    }
 
     private fun findSdPath(): String? = context.getExternalFilesDirs(null).drop(1)
         .firstOrNull { it != null && Environment.isExternalStorageRemovable(it) }?.path
