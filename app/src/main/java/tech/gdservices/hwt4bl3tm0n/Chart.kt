@@ -51,10 +51,10 @@ internal fun niceMax(v: Float): Float {
     if (v <= 0f) return 1f
     val p = 10f.pow(kotlin.math.floor(kotlin.math.log10(v)))
     val m = v / p
-    return p * if (m <= 1f) 1f else if (m <= 2f) 2f else if (m <= 5f) 5f else 10f
+    return p * (listOf(1f, 2f, 3f, 4f, 5f, 6f, 8f).firstOrNull { m <= it } ?: 10f)
 }
 
-/** Axis maximum: the metric's fixed max, else the peak of the buffer rounded up to a nice value, at least axisStart and never below an earlier value (yHi): the axis only grows. */
+/** Axis maximum: the metric's fixed max, else the peak of the buffer rounded up to a nice value (1, 2, 3, 4, 5, 6, 8 x 10^k), at least axisStart and never below an earlier value (yHi): the axis only grows. */
 internal fun Card.yMax(): Float {
     val start = metric.axisStart
     if (start == null) metric.max?.let { return it }

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -28,7 +29,7 @@ import androidx.compose.ui.unit.sp
 
 private val Grid = Color.White.copy(alpha = 0.12f)
 private val Label = Color.White.copy(alpha = 0.6f)
-private val LEFT = 44.dp
+private val LEFT = 30.dp
 private val TOP = 8.dp
 private val RIGHT = 4.dp
 private val BOTTOM = 16.dp
@@ -155,7 +156,7 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
     val s = remember(card.colorsKey(), d) { Series(card.chartColors(), d) }
     val yMax = remember(card) { card.yMax() }
     val measurer = rememberTextMeasurer()
-    val style = remember { TextStyle(color = Label, fontSize = 10.sp, fontFamily = Pixel) }
+    val style = remember { TextStyle(color = Label, fontSize = 10.sp, fontFamily = Pixel, textAlign = TextAlign.Right, lineHeight = 10.sp) }
 
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) { axes(card, yMax, d, measurer, style) }

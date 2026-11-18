@@ -74,8 +74,8 @@ private fun levelColor(p: Float?) =
 
 internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
 
-/** y-axis tick label: whole numbers only. */
-internal fun fmtAxis(v: Float, unit: String) = if (unit == "%") fmt(v, unit) else "%.0f%s".format(v, unit)
+/** y-axis tick label: whole number, unit on a second line to keep the axis narrow; none for %. */
+internal fun fmtAxis(v: Float, unit: String) = if (unit == "%") "%.0f".format(v) else "%.0f\n%s".format(v, unit.trim())
 
 private enum class Mode { FILLED, ECG, GRAFANA }
 
@@ -181,16 +181,23 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
     M3Card(modifier) {
         Column(Modifier.padding(if (compact) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(m.label, fontSize = if (compact) 18.sp else 26.sp, fontFamily = Pixel)
+                Text(m.label, fontSize = if (compact) 22.sp else 30.sp, fontFamily = Pixel)
                 Spacer(Modifier.weight(1f))
-                Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = if (compact) 40.sp else 72.sp, fontFamily = Pixel, color = color)
+                Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = if (compact) 44.sp else 80.sp, fontFamily = Pixel, color = color)
             }
             if (m.bar) Row(Modifier.fillMaxWidth().height(10.dp)) {
                 m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                m.segments.filter { it.legend }.forEach {
-                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column { // legend and max lines sit together, without the card's spacing
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                    m.segments.filter { it.legend }.forEach {
+                        Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (m.id == "disk" || m.id == "net") Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                    card.segs.filter { it.legend }.forEach {
+                        Text("max ${it.name} ${fmt(card.peaks[it.name] ?: 0f, m.unit)}", Modifier.weight(1f), Color(it.color).copy(alpha = 0.75f), if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             val chart = Modifier.weight(1f).fillMaxWidth()

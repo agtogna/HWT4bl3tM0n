@@ -125,8 +125,8 @@ internal fun promMem(kb: Map<String, Long>): Metric {
     ))
 }
 
-private val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chipset", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
-private val TEMP_COLORS = mapOf("CPU" to RED, "Chipset" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
+private val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chip", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
+private val TEMP_COLORS = mapOf("CPU" to RED, "Chip" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
 private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 
 /** TEMP: the big number is the hottest sensor; every sensor group is its own unstacked line. Null when no sensor. */

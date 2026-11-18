@@ -148,10 +148,10 @@ class HostileInputTest {
         val m = promTemps(t)
         org.junit.Assert.assertEquals(45f, m.value!!, 0f); org.junit.Assert.assertEquals(100f, m.max!!, 0f)
         org.junit.Assert.assertEquals(" C", m.unit)
-        org.junit.Assert.assertEquals(listOf("CPU", "Chipset", "Disk"), m.segments.filter { it.legend }.map { it.name })
+        org.junit.Assert.assertEquals(listOf("CPU", "Chip", "Disk"), m.segments.filter { it.legend }.map { it.name })
         val g = promTemps(t + ("amdgpu" to 70f))
         org.junit.Assert.assertEquals(70f, g.value!!, 0f)
-        org.junit.Assert.assertEquals(listOf("CPU", "Chipset", "GPU", "Disk"), g.segments.filter { it.legend }.map { it.name })
+        org.junit.Assert.assertEquals(listOf("CPU", "Chip", "GPU", "Disk"), g.segments.filter { it.legend }.map { it.name })
     }
     @org.junit.Test fun tempsEveryGroupIsAnUnstackedChartLine() {
         val m = promTemps(mapOf("coretemp" to 45f, "nvme" to 35f))

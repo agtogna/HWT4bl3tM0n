@@ -22,8 +22,12 @@ class Sample(val cum: FloatArray)
  * slots is a ring buffer of SLOTS samples (null = unreadable); head is the next slot to write, t the uptime ms the newest sample arrived.
  * segs keeps the last known segments so an unreadable sample still draws. seq counts the samples written so far (0 for the first).
  * yHi is the largest axis maximum seen so far, so a scale that grew stays after the peak scrolls out of the buffer.
+ * peaks holds the largest value per segment name since the app started (shown as max on DISK and NET); not saved, a restart begins empty.
  */
-class Card(val metric: Metric, val segs: List<Segment>, val slots: Array<Sample?>, val head: Int, val t: Long, val seq: Long, val yHi: Float = 0f)
+class Card(val metric: Metric, val segs: List<Segment>, val slots: Array<Sample?>, val head: Int, val t: Long, val seq: Long, val yHi: Float = 0f, val peaks: Map<String, Float> = emptyMap())
+
+/** [old] with each segment's value kept when it is the largest so far. */
+private fun peaksOf(old: Map<String, Float>, segs: List<Segment>) = segs.fold(old) { acc, s -> if (s.value > (acc[s.name] ?: -1f)) acc + (s.name to s.value) else acc }
 
 /** Next card list: each metric writes its sample into its ring slot at the head, then the head advances. */
 internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card> = list.map { m ->
@@ -36,7 +40,7 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
         Sample(m.segments.filter { it.chart }.map { if (m.stacked) { run += it.value; run } else it.value }.toFloatArray())
     }
     val c = Card(m, segs, slots, (head + 1) % SLOTS, t, (old?.seq ?: -1L) + 1, old?.yHi ?: 0f)
-    Card(m, segs, slots, c.head, t, c.seq, c.yMax())
+    Card(m, segs, slots, c.head, t, c.seq, c.yMax(), peaksOf(old?.peaks.orEmpty(), m.segments))
 }
 
 class DashboardViewModel(source: MetricSource, private val store: CardStore? = null) : ViewModel() {
