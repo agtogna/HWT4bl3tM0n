@@ -178,14 +178,16 @@ private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfa
  */
 class PrometheusMetricSource(private val url: String? = null) : MetricSource {
 
-    private fun fetch(target: String): Prom? = try {
+    private fun fetch(target: String, reuse: Boolean = false): Prom? = try {
         val c = URL(target).openConnection() as HttpURLConnection
         c.connectTimeout = 1000; c.readTimeout = 1000
         c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
         val abort = watchdog.schedule({ c.disconnect() }, FETCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
+        var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
         try {
-            if (c.responseCode != 200) null else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.let(::parseProm)
-        } finally { abort.cancel(false); c.disconnect() }
+            if (c.responseCode != 200) null
+            else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.also { pooled = reuse }?.let(::parseProm)
+        } finally { abort.cancel(false); if (!pooled) c.disconnect() }
     } catch (e: Exception) { null }
 
     /** First host answering with node_cpu_seconds_total. The probes run in a detached scope: blocking ones still in flight after a winner finish alone (watchdog-bounded) instead of delaying the return. */
@@ -228,7 +230,7 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
                 fails = if (base == null) fails + 1 else 0
                 continue
             }
-            val cur = fetch(base)
+            val cur = fetch(base, reuse = true)
             val now = SystemClock.elapsedRealtime()
             if (cur == null) { prev = null; fails++; emit(unreadable()); continue }
             fails = 0
