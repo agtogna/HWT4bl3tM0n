@@ -72,10 +72,31 @@ private val LabelColor = Color.White.copy(alpha = 0.75f)
 private fun levelColor(p: Float?) =
     if (p == null) Color.Gray else Color.hsv(120f * (1f - p.coerceIn(0f, 100f) / 100f), 0.8f, 0.9f)
 
-internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
+private val RATES = arrayOf("KB/s", "MB/s", "GB/s")
 
-/** y-axis tick label: whole number, unit on a second line to keep the axis narrow; none for %. */
-internal fun fmtAxis(v: Float, unit: String) = if (unit == "%") "%.0f".format(v) else "%.0f\n%s".format(v, unit.trim())
+/** KB/s and MB/s values in the best of KB/s, MB/s, GB/s for [ref] (the value itself, or an axis maximum): the larger unit only above 1000 of the smaller, so 1 MB/s reads 1000 KB/s. Null for other units. */
+private fun rate(v: Float, unit: String, ref: Float): Pair<Float, String>? {
+    val base = RATES.indexOf(unit.trim()).takeIf { it >= 0 } ?: return null
+    var idx = base
+    var r = Math.abs(ref)
+    fun shown() = Math.round(r * 10f) / 10f // the unit follows the number as displayed: 999.96 and 1000.04 both read 1000.0 KB/s
+    while (shown() > 1000f && idx < RATES.lastIndex) { r /= 1000f; idx++ }
+    while (shown() <= 1f && idx > 0) { r *= 1000f; idx-- }
+    val k = Math.pow(1000.0, Math.abs(base - idx).toDouble()).toFloat() // divide, not multiply by 0.001f: 3000f * 0.001f is 3.0000002
+    return (if (idx > base) v / k else v * k) to RATES[idx]
+}
+
+internal fun fmt(v: Float, unit: String, ref: Float = v): String {
+    rate(v, unit, ref)?.let { (x, u) -> return "%.1f %s".format(x, u) }
+    return if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
+}
+
+/** y-axis tick label: whole number (one decimal when not whole), unit on a second line to keep the axis narrow; none for %. [ref] is the axis maximum, so every tick shares one unit; [withUnit] false for the number alone. */
+internal fun fmtAxis(v: Float, unit: String, ref: Float = v, withUnit: Boolean = true): String {
+    val (x, u) = if (unit == "%") v to "" else rate(v, unit, ref) ?: (v to unit.trim())
+    val n = (if (x == Math.rint(x.toDouble()).toFloat()) "%.0f" else "%.1f").format(x)
+    return if (withUnit && u.isNotEmpty()) "$n\n$u" else n
+}
 
 private enum class Mode { FILLED, ECG, GRAFANA }
 

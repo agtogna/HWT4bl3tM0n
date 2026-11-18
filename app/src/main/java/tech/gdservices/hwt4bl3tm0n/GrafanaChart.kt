@@ -30,12 +30,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val Grid = Color.White.copy(alpha = 0.12f)
-private val Label = Color.White.copy(alpha = 0.6f)
-private val LEFT = 30.dp
-private val TOP = 8.dp
-private val RIGHT = 4.dp
-private val BOTTOM = 16.dp
-private const val INSET = 2f // dp of headroom so lines at 0 and max are not clipped
+internal val Label = Color.White.copy(alpha = 0.6f)
+internal val LEFT = 38.dp
+internal val TOP = 8.dp
+internal val RIGHT = 4.dp
+internal val BOTTOM = 16.dp
+internal const val INSET = 2f // dp of headroom so lines at 0 and max are not clipped
+internal const val MARGIN = 8f // dp: the filled/ECG chart's own top and bottom margin inside its box; equals TOP so both plots start at the same height
 private const val STEPS = SLOTS - 2 // intervals visible: the newest one is the gliding head
 
 /** Per stack level: line color and a top-down fade fill, rebuilt only when the plot height changes. */
@@ -126,19 +127,28 @@ private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float) {
     }
 }
 
-private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeasurer, style: TextStyle) {
-    val left = LEFT.toPx()
-    val right = size.width - RIGHT.toPx()
+/** Screen y of value v on the shared plot rect (TOP, BOTTOM, INSET); the filled/ECG chart pads its box to land on the same rect. */
+private fun DrawScope.tickY(v: Float, yMax: Float, d: Float): Float {
     val top = TOP.toPx()
     val bottom = size.height - BOTTOM.toPx()
     val ins = INSET * d
-    fun y(v: Float) = bottom - ins - (bottom - top - 2 * ins) * (v / yMax).coerceIn(0f, 1f)
+    return bottom - ins - (bottom - top - 2 * ins) * (v / yMax).coerceIn(0f, 1f)
+}
+
+/** Y tick labels right-aligned against the plot's left edge, the unit only under the 0; shared by every chart mode. */
+internal fun DrawScope.yLabels(card: Card, yMax: Float, d: Float, measurer: TextMeasurer, style: TextStyle) {
     for (t in card.yTicks(yMax)) {
-        val gy = y(t)
-        drawLine(Grid, Offset(left, gy), Offset(right, gy))
-        val r = measurer.measure(fmtAxis(t, card.metric.unit), style)
-        drawText(r, topLeft = Offset(left - 4f * d - r.size.width, gy - r.size.height / 2f))
+        val r = measurer.measure(fmtAxis(t, card.metric.unit, yMax, withUnit = t == 0f), style)
+        drawText(r, topLeft = Offset(LEFT.toPx() - 4f * d - r.size.width, tickY(t, yMax, d) - r.size.height / 2f))
     }
+}
+
+private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeasurer, style: TextStyle) {
+    val left = LEFT.toPx()
+    val right = size.width - RIGHT.toPx()
+    val bottom = size.height - BOTTOM.toPx()
+    for (t in card.yTicks(yMax)) drawLine(Grid, Offset(left, tickY(t, yMax, d)), Offset(right, tickY(t, yMax, d)))
+    yLabels(card, yMax, d, measurer, style)
     val secs = (WINDOW_MS / 1000).toInt()
     for ((k, text) in listOf(0f to "-${secs}s", .5f to "-${secs / 2}s", 1f to "now")) {
         val r = measurer.measure(text, style)
@@ -159,7 +169,7 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
     val s = remember(card.colorsKey(), d) { Series(card.chartColors(), d) }
     val yMax = remember(card) { card.yMax() }
     val measurer = rememberTextMeasurer()
-    val style = remember { TextStyle(color = Label, fontSize = 10.sp, fontFamily = Pixel, textAlign = TextAlign.Right, lineHeight = 10.sp) }
+    val style = remember { axisStyle() }
 
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) { axes(card, yMax, d, measurer, style) }
@@ -178,3 +188,5 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
         }
     }
 }
+
+internal fun axisStyle() = TextStyle(color = Label, fontSize = 13.sp, fontFamily = Pixel, textAlign = TextAlign.Right, lineHeight = 13.sp)

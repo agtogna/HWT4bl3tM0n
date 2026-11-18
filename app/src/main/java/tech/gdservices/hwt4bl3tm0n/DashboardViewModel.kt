@@ -22,7 +22,7 @@ class Sample(val cum: FloatArray)
 /**
  * slots is a ring buffer of SLOTS samples (null = unreadable); head is the next slot to write, t the uptime ms the newest sample arrived.
  * segs keeps the last known segments so an unreadable sample still draws. seq counts the samples written so far (0 for the first).
- * yHi is the largest axis maximum seen so far, so a scale that grew stays after the peak scrolls out of the buffer.
+ * yHi is the current axis maximum: it grows with the peak and, once per sweep, drops by half the range the buffer no longer needs.
  * peaks holds the largest value per segment name since the app started (shown as max on DISK and NET); not saved, a restart begins empty.
  */
 class Card(val metric: Metric, val segs: List<Segment>, val slots: Array<Sample?>, val head: Int, val t: Long, val seq: Long, val yHi: Float = 0f, val peaks: Map<String, Float> = emptyMap())
@@ -41,7 +41,10 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
         Sample(m.segments.filter { it.chart }.map { if (m.stacked) { run += it.value; run } else it.value }.toFloatArray())
     }
     val c = Card(m, segs, slots, (head + 1) % SLOTS, t, (old?.seq ?: -1L) + 1, old?.yHi ?: 0f)
-    Card(m, segs, slots, c.head, t, c.seq, c.yMax(), peaksOf(old?.peaks.orEmpty(), m.segments))
+    // once per sweep (the head wrapped) the axis gives back half of its unneeded range, rounded up to a nice value; an empty buffer (source down) keeps it
+    val need = c.yNeed()
+    val hi = c.yMax().let { if (c.head == 0 && need < it && slots.any { s -> s != null }) niceMax((it + need) / 2).let { h -> if (h < it) h else need } else it } // rounding up must not stall the shrink
+    Card(m, segs, slots, c.head, t, c.seq, hi, peaksOf(old?.peaks.orEmpty(), m.segments))
 }
 
 class DashboardViewModel(private val source: MetricSource, private val store: CardStore? = null) : ViewModel() {

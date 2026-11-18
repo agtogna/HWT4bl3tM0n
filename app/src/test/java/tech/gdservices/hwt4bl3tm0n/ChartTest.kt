@@ -32,11 +32,22 @@ class ChartTest {
         assertEquals(2000f, card(null, 3f, 1700f, axisStart = 1500f).yMax(), 0f)
     }
 
-    @Test fun axisNeverShrinksOncePeakScrollsOut() {
+    @Test fun axisHalvesItsUnneededRangeOncePerSweep() {
         fun m(v: Float) = Metric("m", "m", v, max = null, segments = listOf(Segment("a", v, 0L)))
         var cards = nextCards(emptyList(), listOf(m(300f)), 0L)
         assertEquals(400f, cards[0].yMax(), 0f)
-        repeat(SLOTS) { cards = nextCards(cards, listOf(m(1f)), 0L) } // the 300 is overwritten by now
+        repeat(SLOTS) { cards = nextCards(cards, listOf(m(1f)), 0L) } // the 300 is still in slot 0 when the head wraps
+        assertEquals(400f, cards[0].yMax(), 0f)
+        for (want in listOf(300f, 200f, 2f)) { // need is 2: (400+2)/2 -> 300, (300+2)/2 -> 200, then rounding up stalls, so it drops to need
+            repeat(SLOTS) { cards = nextCards(cards, listOf(m(1f)), 0L) }
+            assertEquals(want, cards[0].yMax(), 0f)
+        }
+    }
+
+    @Test fun axisKeepsItsScaleWhileTheSourceIsDown() {
+        fun m(v: Float?) = Metric("m", "m", v, max = null, segments = if (v == null) emptyList() else listOf(Segment("a", v, 0L)))
+        var cards = nextCards(emptyList(), listOf(m(300f)), 0L)
+        repeat(SLOTS * 3) { cards = nextCards(cards, listOf(m(null)), 0L) } // the buffer is all unreadable by now
         assertEquals(400f, cards[0].yMax(), 0f)
     }
 
@@ -49,11 +60,26 @@ class ChartTest {
         assertTrue(decodeCards(encodeCards(cards), 0L)[0].peaks.isEmpty())
     }
 
-    @Test fun axisLabelsHaveNoDecimals() {
+    @Test fun axisAndLegendUnits() {
         assertEquals("50\nC", fmtAxis(50f, " C"))
         assertEquals("12\nMB/s", fmtAxis(12f, " MB/s"))
         assertEquals("1450\nRPM", fmtAxis(1450f, " RPM"))
         assertEquals("50", fmtAxis(50f, "%"))
+        assertEquals("0\nKB/s", fmtAxis(0f, " KB/s", 1000f))
+        assertEquals("500\nKB/s", fmtAxis(500f, " KB/s", 1000f))
+        assertEquals("1\nMB/s", fmtAxis(1000f, " KB/s", 2000f))
+        assertEquals("3\nMB/s", fmtAxis(3000f, " KB/s", 3000f)) // not 3.0: the conversion must be exact
+        assertEquals("1.5", fmtAxis(1500f, " KB/s", 3000f, withUnit = false))
+        assertEquals("500", fmtAxis(500f, " KB/s", 1000f, withUnit = false))
+    }
+
+    @Test fun legendUsesTheBestUnit() {
+        assertEquals("1.5 MB/s", fmt(1500f, " KB/s"))
+        assertEquals("1000.0 KB/s", fmt(1000f, " KB/s")) // exactly 1 MB/s stays in the lower unit
+        assertEquals("400.0 KB/s", fmt(0.4f, " MB/s"))
+        assertEquals("1000.0 KB/s", fmt(999.96f, " KB/s")) // the unit follows the rounded number
+        assertEquals("1000.0 KB/s", fmt(1000.04f, " KB/s"))
+        assertEquals("2.0 GB/s", fmt(2e6f, " KB/s"))
     }
 
     @Test fun sweepChangesOnlyAtTheWrap() {

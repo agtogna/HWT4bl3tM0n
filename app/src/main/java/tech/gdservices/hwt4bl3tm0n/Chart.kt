@@ -3,7 +3,9 @@ package tech.gdservices.hwt4bl3tm0n
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
@@ -26,6 +28,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
 import kotlin.math.pow
 
 private val Grid = Color.White.copy(alpha = 0.22f)
@@ -56,13 +60,16 @@ internal fun niceMax(v: Float): Float {
     return p * (listOf(1f, 2f, 3f, 4f, 5f, 6f, 8f).firstOrNull { m <= it } ?: 10f)
 }
 
-/** Axis maximum: the metric's fixed max, else the peak of the buffer rounded up to a nice value (1, 2, 3, 4, 5, 6, 8 x 10^k), at least axisStart and never below an earlier value (yHi): the axis only grows. */
-internal fun Card.yMax(): Float {
+/** Axis maximum: [yNeed], or the larger earlier value (yHi): the axis grows at once and shrinks only in [nextCards], once per sweep. */
+internal fun Card.yMax() = maxOf(yHi, yNeed())
+
+/** Smallest axis maximum the buffer needs: the metric's fixed max, else the peak rounded up to a nice value (1, 2, 3, 4, 5, 6, 8 x 10^k), at least axisStart. */
+internal fun Card.yNeed(): Float {
     val start = metric.axisStart
     if (start == null) metric.max?.let { return it }
     var peak = 0f
     for (s in slots) if (s != null && s.cum.isNotEmpty()) for (v in s.cum) peak = maxOf(peak, v)
-    return maxOf(yHi, if (start == null || peak > start) niceMax(peak * 1.05f) else start) // niceMax steps are coarse: under the start it must not jump
+    return if (start == null || peak > start) niceMax(peak * 1.05f) else start // niceMax steps are coarse: under the start it must not jump
 }
 
 internal fun Card.yTicks(yMax: Float) =
@@ -105,7 +112,7 @@ private fun Card.fresh() = if (head == 0) SLOTS else head // fresh slots are 0 u
 internal fun Card.glide() = ((SystemClock.uptimeMillis() - t) / (INTERVAL_S * 1000).toFloat()).coerceIn(0f, 1f)
 
 private fun DrawScope.plotY(v: Float, yMax: Float, d: Float): Float {
-    val top = 8f * d
+    val top = MARGIN * d
     val bottom = size.height - top
     return bottom - (bottom - top) * (v / yMax).coerceIn(0f, 1f)
 }
@@ -114,7 +121,7 @@ private fun DrawScope.stepX() = (size.width - 8f) / (SLOTS - 1)
 
 /** Fills every stack level over slots [from, until): runs of readable slots as one closed path. */
 private fun DrawScope.fillStack(card: Card, p: Pen, yMax: Float, from: Int, until: Int, colors: List<Color>) {
-    val bottom = size.height - 8f * p.d
+    val bottom = size.height - MARGIN * p.d
     val step = stepX()
     fun y(v: Float) = plotY(v, yMax, p.d)
     for (j in colors.indices.reversed()) {
@@ -190,7 +197,7 @@ private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, fi
     val f = card.glide()
     val h = card.fresh()
     val step = stepX()
-    val bottom = size.height - 8f * p.d
+    val bottom = size.height - MARGIN * p.d
     val x0 = 4f + (h - 2) * step
     val x1 = x0 + f * step
     fun y(v: Float) = plotY(v, yMax, p.d)
@@ -241,61 +248,69 @@ fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
     val yTicks = remember(yMax, m.max) { card.yTicks(yMax) }
     val headCache = remember(lines.count) { HeadCache(lines.count) }
 
+    // pad so the plot rect (this chart's 4 px / MARGIN dp margins inside) lands on the Grafana chart's: same x axis in every mode
+    val sx = (4f / d).dp
+    val pad = PaddingValues((LEFT - sx).coerceAtLeast(0.dp), (TOP - MARGIN.dp + INSET.dp), (RIGHT - sx).coerceAtLeast(0.dp), (BOTTOM - MARGIN.dp + INSET.dp))
+    val measurer = rememberTextMeasurer()
+    val style = remember { axisStyle() }
     Box(modifier) {
-        // static layer: grid (and axes)
-        Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-            val left = 4f
-            val right = size.width - 4f
-            val top = 8f * d
-            val bottom = size.height - 8f * d
-            if (filled) {
-                fun y(v: Float) = plotY(v, yMax, d)
-                for (k in 1..GRID_COLS) {
-                    val gx = left + (right - left) * k / GRID_COLS
-                    drawLine(Grid, Offset(gx, top), Offset(gx, bottom), pathEffect = dash)
-                }
-                yTicks.forEach { drawLine(Grid, Offset(left, y(it)), Offset(right, y(it)), pathEffect = dash) }
-                drawLine(Axis, Offset(left, top), Offset(left, bottom))
-                drawLine(Axis, Offset(left, bottom), Offset(right, bottom))
-            } else {
-                for (k in 0..PAPER_COLS) {
-                    val gx = left + (right - left) * k / PAPER_COLS
-                    drawLine(Paper, Offset(gx, top), Offset(gx, bottom))
-                }
-                for (k in 0..PAPER_ROWS) {
-                    val gy = top + (bottom - top) * k / PAPER_ROWS
-                    drawLine(Paper, Offset(left, gy), Offset(right, gy))
+        Canvas(Modifier.fillMaxSize()) { yLabels(card, yMax, d, measurer, style) }
+        Box(Modifier.fillMaxSize().padding(pad)) {
+            // static layer: grid (and axes)
+            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                val left = 4f
+                val right = size.width - 4f
+                val top = MARGIN * d
+                val bottom = size.height - MARGIN * d
+                if (filled) {
+                    fun y(v: Float) = plotY(v, yMax, d)
+                    for (k in 1..GRID_COLS) {
+                        val gx = left + (right - left) * k / GRID_COLS
+                        drawLine(Grid, Offset(gx, top), Offset(gx, bottom), pathEffect = dash)
+                    }
+                    yTicks.forEach { drawLine(Grid, Offset(left, y(it)), Offset(right, y(it)), pathEffect = dash) }
+                    drawLine(Axis, Offset(left, top), Offset(left, bottom))
+                    drawLine(Axis, Offset(left, bottom), Offset(right, bottom))
+                } else {
+                    for (k in 0..PAPER_COLS) {
+                        val gx = left + (right - left) * k / PAPER_COLS
+                        drawLine(Paper, Offset(gx, top), Offset(gx, bottom))
+                    }
+                    for (k in 0..PAPER_ROWS) {
+                        val gy = top + (bottom - top) * k / PAPER_ROWS
+                        drawLine(Paper, Offset(left, gy), Offset(right, gy))
+                    }
                 }
             }
-        }
 
-        // completed samples of the current sweep, cached
-        Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-            val h = card.fresh()
-            if (filled) fillStack(card, p, yMax, 0, h - 1, lines.fill)
-            drawTraces(card, p, yMax, 0, h - 1, lines.glow, lines.line)
-        }
+            // completed samples of the current sweep, cached
+            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                val h = card.fresh()
+                if (filled) fillStack(card, p, yMax, 0, h - 1, lines.fill)
+                drawTraces(card, p, yMax, 0, h - 1, lines.glow, lines.line)
+            }
 
-        // previous sweep, cached and re-recorded once per sweep; a per-frame clip hides it up to the head plus a fixed gap
-        Canvas(
-            Modifier.fillMaxSize()
-                .graphicsLayer {} // own layer, so the per-frame clip does not re-record the card around it
-                .drawWithContent {
-                    frame.longValue
-                    val edge = 4f + (card.fresh() - 2 + card.glide()) * stepX()
-                    clipRect(left = edge + ERASE_GAP * stepX()) { this@drawWithContent.drawContent() }
-                }
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        ) {
-            val h = old.fresh()
-            if (filled) fillStack(old, p, yMax, h, SLOTS, lines.oldFill)
-            drawTraces(old, p, yMax, h, SLOTS, lines.oldGlow, lines.oldLine)
-        }
+            // previous sweep, cached and re-recorded once per sweep; a per-frame clip hides it up to the head plus a fixed gap
+            Canvas(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {} // own layer, so the per-frame clip does not re-record the card around it
+                    .drawWithContent {
+                        frame.longValue
+                        val edge = 4f + (card.fresh() - 2 + card.glide()) * stepX()
+                        clipRect(left = edge + ERASE_GAP * stepX()) { this@drawWithContent.drawContent() }
+                    }
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            ) {
+                val h = old.fresh()
+                if (filled) fillStack(old, p, yMax, h, SLOTS, lines.oldFill)
+                drawTraces(old, p, yMax, h, SLOTS, lines.oldGlow, lines.oldLine)
+            }
 
-        // head, redrawn every frame
-        Canvas(Modifier.fillMaxSize().graphicsLayer {}) { // own layer for the same reason
-            frame.longValue
-            drawHead(card, p, yMax, lines, filled, headCache)
+            // head, redrawn every frame
+            Canvas(Modifier.fillMaxSize().graphicsLayer {}) { // own layer for the same reason
+                frame.longValue
+                drawHead(card, p, yMax, lines, filled, headCache)
+            }
         }
     }
 }
