@@ -10,6 +10,23 @@ Needs JDK 17 (Gradle 8.10.2 rejects newer JDKs) and Android SDK platform 35. See
 JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
+## Manual test (PC server + tablet)
+
+Tablet (SM-T819, API 24) on USB (`adb devices` lists it) and on the same Wi-Fi as this PC. Use two visible terminal tabs:
+
+```bash
+node server/metrics-server.js   # tab 1: prints "listening on 0.0.0.0:9100 ...", the first /metrics, then one line per request
+JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gradlew :app:installDebug 2>&1 | tee <logfile> && adb shell am force-stop tech.gdservices.hwt4bl3tm0n && adb shell am start -n tech.gdservices.hwt4bl3tm0n/.MainActivity   # tab 2
+```
+
+- No firewall change needed: Fedora's FedoraWorkstation zone already allows ports 1025+.
+- Expect the tablet's IP polling `GET /metrics 200` about every 0.5 s in tab 1, and live CPU/MEM/DISK/NET cards within about 5 s of launch.
+- Read the screen with `adb exec-out screencap -p > shot.png`.
+- Server stopped while the app runs: cards read `n/a`, polling backs off 0.5 s to 30 s, and they recover on their own after a restart.
+- Server never up: after 1 minute the scan gives up and the cards read `off`; relaunch the app to scan again.
+- Stop everything afterwards: close both tabs and `adb shell am force-stop tech.gdservices.hwt4bl3tm0n`.
+- Server unit tests: `node --test server/`.
+
 ## Layout
 
 - `MainActivity.kt`: `Dashboard` grid of `MetricCard`s. Tapping the screen cycles `mode` (filled, ECG, Grafana).
