@@ -44,20 +44,9 @@ private class Series(val colors: List<Color>, val d: Float) {
     val line = Stroke(1.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val linePath = Path()
     val areaPath = Path()
-    val headArea = Array(count) { Path() } // the newest full segment per level, rebuilt once per sample so the GPU path cache hits
-    val headLine = Array(count) { Path() }
-    private var seq = -1L
-    private var yMax = Float.NaN
-    private var w = -1f
-    private var hgt = -1f
+    val head = HeadCache(count) // the newest full segment per level, rebuilt once per sample so the GPU path cache hits
     private var h = -1f
     private var fills = emptyList<Brush>()
-
-    fun headStale(seq: Long, yMax: Float, w: Float, h: Float): Boolean {
-        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.hgt) return false
-        this.seq = seq; this.yMax = yMax; this.w = w; this.hgt = h
-        return true
-    }
 
     fun fill(j: Int, height: Float): Brush {
         if (height != h) {
@@ -119,19 +108,19 @@ private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float) {
     val w = size.width
     val step = w / STEPS
     val f = card.glide()
-    if (s.headStale(card.seq, yMax, w, size.height)) for (j in 0 until s.count) {
-        s.headArea[j].rewind(); s.headLine[j].rewind()
+    if (s.head.key.stale(card.seq, yMax, w, size.height)) for (j in 0 until s.count) {
+        s.head.fill[j].rewind(); s.head.line[j].rewind()
         val prev = card.at(SLOTS - 2, j)
         val cur = card.at(SLOTS - 1, j)
         if (prev.isNaN() || cur.isNaN()) continue
-        s.headArea[j].moveTo(w - step, bottom); s.headArea[j].lineTo(w - step, plotY(prev, yMax, d)); s.headArea[j].lineTo(w, plotY(cur, yMax, d)); s.headArea[j].lineTo(w, bottom); s.headArea[j].close()
-        s.headLine[j].moveTo(w - step, plotY(prev, yMax, d)); s.headLine[j].lineTo(w, plotY(cur, yMax, d))
+        s.head.fill[j].moveTo(w - step, bottom); s.head.fill[j].lineTo(w - step, plotY(prev, yMax, d)); s.head.fill[j].lineTo(w, plotY(cur, yMax, d)); s.head.fill[j].lineTo(w, bottom); s.head.fill[j].close()
+        s.head.line[j].moveTo(w - step, plotY(prev, yMax, d)); s.head.line[j].lineTo(w, plotY(cur, yMax, d))
     }
     clipRect(right = w) {
         translate(left = (1f - f) * step) {
             for (j in s.count - 1 downTo 0) {
-                drawPath(s.headArea[j], s.fill(j, size.height))
-                drawPath(s.headLine[j], s.colors[j], style = s.line)
+                drawPath(s.head.fill[j], s.fill(j, size.height))
+                drawPath(s.head.line[j], s.colors[j], style = s.line)
             }
         }
     }

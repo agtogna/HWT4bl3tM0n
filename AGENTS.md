@@ -22,9 +22,9 @@ JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gra
 ```
 
 - No firewall change needed: Fedora's FedoraWorkstation zone already allows ports 1025+.
-- Expect the tablet's IP polling `GET /metrics 200` about every 0.5 s in tab 1, and live CPU/MEM/DISK/NET cards within about 5 s of launch.
+- Expect the tablet's IP polling `GET /metrics 200` about every 1 s in tab 1, and live CPU/MEM/DISK/NET cards within about 5 s of launch.
 - Read the screen with `adb exec-out screencap -p > shot.png`.
-- Server stopped while the app runs: cards read `n/a`, polling backs off 0.5 s to 30 s, and they recover on their own after a restart.
+- Server stopped while the app runs: cards read `n/a`, polling backs off 1 s to 30 s, and they recover on their own after a restart.
 - Server never up: after 1 minute the scan gives up and the cards read `off`; relaunch the app to scan again.
 - Stop everything afterwards: close both tabs and `adb shell am force-stop tech.gdservices.hwt4bl3tm0n`.
 - No fan sensors? Run `FAKE_FANS=1 node server/metrics-server.js` in tab 1: same output plus two fake fan lines, for checking the FAN card.
@@ -45,6 +45,7 @@ JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gra
 - Charts must stay cheap per frame: cache static and completed content in `graphicsLayer { compositingStrategy = Offscreen }` layers; per frame redraw only the head segment and move the clip. No per-frame allocations.
 - A cached layer's draw lambda must not capture the newest `card` unless it should re-record every sample: the completed-samples layer does (once per sample), the old-sweep layer uses a card snapshot from `remember(card.sweep())` (once per sweep). Per-frame draws (head canvas, old-sweep clip) sit in their own empty `graphicsLayer {}` so they do not re-record the card around them; this halved jank in filled and ECG modes on the API 24 tablet.
 - The head (newest segment) is the per-frame cost: never rebuild its `Path`s every frame (the GPU path cache then misses and rasterizes them on the CPU; filled mode went from 70% to 24% janky on the API 24 tablet). Build the full segment once per sample (`HeadCache`, `Series.headArea`/`headLine`) and per frame only move a `clipRect`/`translate` and the dots.
+- The shared frame ticker (`rememberFrameTicker`) updates at most every `FRAME_NS` (~30 fps): charts redraw every second vsync on a 60 Hz panel. The jank numbers above were measured at 0.5 s sampling and a 60 fps ticker; re-measure after changing either.
 - Key `remember` on `Card.colorsKey()`, never on `card.segs` (it carries values that change every sample). Use `Float.NaN` for unreadable slots (`Card.level`, `Card.at`), not `Float?`, so draw loops do not box.
 - Reuse the existing sweep model (fresh slots `0 until head`, old sweep after, erase gap at the head) when changing the chart.
 - Match surrounding code style and comment density. Pixel font `boldpixels` for text.

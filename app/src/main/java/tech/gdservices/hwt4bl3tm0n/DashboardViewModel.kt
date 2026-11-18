@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-const val INTERVAL_S = 0.5
+const val INTERVAL_S = 1.0
 const val WINDOW_MS = 60_000L
 const val SLOTS = (WINDOW_MS / (INTERVAL_S * 1000)).toInt()
 const val SAVE_MS = 5_000L

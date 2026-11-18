@@ -7,13 +7,13 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 
-private const val STORE_VERSION = 1
+private const val STORE_VERSION = 3
 
 /** Ring buffers of every card as bytes: id, head, seq, yHi, segs and the SLOTS samples. The metric itself is not kept, live data brings it back. */
 internal fun encodeCards(cards: List<Card>): ByteArray {
     val bytes = ByteArrayOutputStream()
     DataOutputStream(bytes).use { o ->
-        o.writeInt(STORE_VERSION)
+        o.writeInt(STORE_VERSION); o.writeInt(SLOTS) // a file saved with another SLOTS is rejected, so changing SLOTS needs no version bump
         o.writeInt(cards.size)
         for (c in cards) {
             o.writeUTF(c.metric.id); o.writeInt(c.head); o.writeLong(c.seq); o.writeFloat(c.yHi)
@@ -31,7 +31,7 @@ internal fun encodeCards(cards: List<Card>): ByteArray {
 /** Cards with a placeholder metric (only its id is used until live data replaces it); empty on any corrupt or foreign file. */
 internal fun decodeCards(bytes: ByteArray, t: Long): List<Card> = runCatching {
     DataInputStream(ByteArrayInputStream(bytes)).use { i ->
-        require(i.readInt() == STORE_VERSION)
+        require(i.readInt() == STORE_VERSION && i.readInt() == SLOTS)
         List(i.readInt().also { require(it in 0..64) }) {
             val id = i.readUTF()
             val head = i.readInt().also { require(it in 0 until SLOTS) }

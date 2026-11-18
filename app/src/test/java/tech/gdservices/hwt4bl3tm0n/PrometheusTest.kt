@@ -101,7 +101,7 @@ class ScanTargetsTest {
     }
     @org.junit.Test fun backoffDoublesUpToThirtySeconds() {
         org.junit.Assert.assertEquals(
-            listOf(500L, 1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
+            listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L, 30000L),
             listOf(0, 1, 2, 3, 4, 5, 6, 50).map(::backoffMs),
         )
     }

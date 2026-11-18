@@ -36,13 +36,15 @@ private const val PAPER_COLS = 12
 private const val PAPER_ROWS = 4
 private const val ERASE_GAP = 1.5f // slots of blank between the head and the old sweep
 
-/** Frame time shared by all charts; provide it once with [rememberFrameTicker] so there is a single vsync loop. */
+private const val FRAME_NS = 30_000_000L // ~30 fps: ticks closer than this are skipped, so on a 60 Hz display every second vsync redraws
+
+/** Frame time shared by all charts, ticking at most every [FRAME_NS]; provide it once with [rememberFrameTicker] so there is a single vsync loop. */
 val LocalFrame = staticCompositionLocalOf<MutableLongState> { error("no frame ticker provided") }
 
 @Composable
 fun rememberFrameTicker(): MutableLongState {
     val frame = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { frame.longValue = it } }
+    LaunchedEffect(Unit) { while (true) withFrameNanos { if (it - frame.longValue >= FRAME_NS) frame.longValue = it } }
     return frame
 }
 
@@ -163,19 +165,24 @@ private fun DrawScope.drawTraces(card: Card, p: Pen, yMax: Float, from: Int, unt
     }
 }
 
-/** The newest segment's paths per level, rebuilt once per sample: unchanged between samples, so the GPU path cache hits and a frame only moves a clip. */
-private class HeadCache(n: Int) {
-    val fill = Array(n) { Path() }
-    val line = Array(n) { Path() }
+/** Remembers what the head paths were built for; true when they must be rebuilt. */
+internal class HeadKey {
     private var seq = -1L
     private var yMax = Float.NaN
     private var w = -1f
-    private var hgt = -1f
+    private var h = -1f
     fun stale(seq: Long, yMax: Float, w: Float, h: Float): Boolean {
-        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.hgt) return false
-        this.seq = seq; this.yMax = yMax; this.w = w; this.hgt = h
+        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.h) return false
+        this.seq = seq; this.yMax = yMax; this.w = w; this.h = h
         return true
     }
+}
+
+/** The newest segment's paths per level, rebuilt once per sample: unchanged between samples, so the GPU path cache hits and a frame only moves a clip. */
+internal class HeadCache(n: Int) {
+    val fill = Array(n) { Path() }
+    val line = Array(n) { Path() }
+    val key = HeadKey()
 }
 
 /** Newest segment of every level gliding in from its predecessor (filled if asked), revealed up to the glide by a clip, with a bright dot at each tip. */
@@ -187,7 +194,7 @@ private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, fi
     val x0 = 4f + (h - 2) * step
     val x1 = x0 + f * step
     fun y(v: Float) = plotY(v, yMax, p.d)
-    if (hc.stale(card.seq, yMax, size.width, size.height)) for (j in 0 until lines.count) {
+    if (hc.key.stale(card.seq, yMax, size.width, size.height)) for (j in 0 until lines.count) {
         hc.fill[j].rewind(); hc.line[j].rewind()
         val prev = card.level(h - 2, j)
         val cur = card.level(h - 1, j)

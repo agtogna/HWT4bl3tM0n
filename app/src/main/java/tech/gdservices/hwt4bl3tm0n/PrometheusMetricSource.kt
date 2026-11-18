@@ -212,9 +212,11 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
         var prev: Prom? = null
         var prevT = 0L
         var fails = 0 // consecutive failed scans or polls
+        var fetchMs = 0L // last poll's duration, taken off the wait so samples land every INTERVAL_S, not INTERVAL_S + fetch (the head glide would stall)
         val deadline = SystemClock.elapsedRealtime() + SCAN_GIVE_UP_MS
         while (true) {
             var wait = backoffMs(fails)
+            if (fails == 0) wait = (wait - fetchMs).coerceAtLeast(0)
             if (base == null) wait = wait.coerceAtMost(deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
             var left = wait
             while (left > 0) {
@@ -230,8 +232,10 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
                 fails = if (base == null) fails + 1 else 0
                 continue
             }
+            val t0 = SystemClock.elapsedRealtime()
             val cur = fetch(base, reuse = true)
             val now = SystemClock.elapsedRealtime()
+            fetchMs = now - t0
             if (cur == null) { prev = null; fails++; emit(unreadable()); continue }
             fails = 0
             val p = prev
