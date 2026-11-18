@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
@@ -42,8 +44,20 @@ private class Series(val colors: List<Color>, val d: Float) {
     val line = Stroke(1.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val linePath = Path()
     val areaPath = Path()
+    val headArea = Array(count) { Path() } // the newest full segment per level, rebuilt once per sample so the GPU path cache hits
+    val headLine = Array(count) { Path() }
+    private var seq = -1L
+    private var yMax = Float.NaN
+    private var w = -1f
+    private var hgt = -1f
     private var h = -1f
     private var fills = emptyList<Brush>()
+
+    fun headStale(seq: Long, yMax: Float, w: Float, h: Float): Boolean {
+        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.hgt) return false
+        this.seq = seq; this.yMax = yMax; this.w = w; this.hgt = h
+        return true
+    }
 
     fun fill(j: Int, height: Float): Brush {
         if (height != h) {
@@ -98,28 +112,28 @@ private fun DrawScope.drawSeries(card: Card, s: Series, yMax: Float) {
     }
 }
 
-/** Newest segment gliding in at the right edge. */
+/** Newest segment gliding in at the right edge: its full path (from width - step to width) is cached per sample, shifted left by the glide and clipped at the edge. */
 private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float) {
     val d = s.d
     val bottom = baseline(d)
-    val step = size.width / STEPS
+    val w = size.width
+    val step = w / STEPS
     val f = card.glide()
-    val x0 = size.width - f * step
-    val x1 = size.width
-    for (j in s.count - 1 downTo 0) {
+    if (s.headStale(card.seq, yMax, w, size.height)) for (j in 0 until s.count) {
+        s.headArea[j].rewind(); s.headLine[j].rewind()
         val prev = card.at(SLOTS - 2, j)
         val cur = card.at(SLOTS - 1, j)
         if (prev.isNaN() || cur.isNaN()) continue
-        val a = Offset(x0, plotY(prev, yMax, d))
-        val b = Offset(x1, plotY(prev + (cur - prev) * f, yMax, d))
-        s.areaPath.rewind()
-        s.areaPath.moveTo(x0, bottom)
-        s.areaPath.lineTo(a.x, a.y)
-        s.areaPath.lineTo(b.x, b.y)
-        s.areaPath.lineTo(x1, bottom)
-        s.areaPath.close()
-        drawPath(s.areaPath, s.fill(j, size.height))
-        drawLine(s.colors[j], a, b, s.line.width, StrokeCap.Round)
+        s.headArea[j].moveTo(w - step, bottom); s.headArea[j].lineTo(w - step, plotY(prev, yMax, d)); s.headArea[j].lineTo(w, plotY(cur, yMax, d)); s.headArea[j].lineTo(w, bottom); s.headArea[j].close()
+        s.headLine[j].moveTo(w - step, plotY(prev, yMax, d)); s.headLine[j].lineTo(w, plotY(cur, yMax, d))
+    }
+    clipRect(right = w) {
+        translate(left = (1f - f) * step) {
+            for (j in s.count - 1 downTo 0) {
+                drawPath(s.headArea[j], s.fill(j, size.height))
+                drawPath(s.headLine[j], s.colors[j], style = s.line)
+            }
+        }
     }
 }
 

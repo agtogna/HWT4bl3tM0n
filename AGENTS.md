@@ -44,6 +44,7 @@ JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gra
 
 - Charts must stay cheap per frame: cache static and completed content in `graphicsLayer { compositingStrategy = Offscreen }` layers; per frame redraw only the head segment and move the clip. No per-frame allocations.
 - A cached layer's draw lambda must not capture the newest `card` unless it should re-record every sample: the completed-samples layer does (once per sample), the old-sweep layer uses a card snapshot from `remember(card.sweep())` (once per sweep). Per-frame draws (head canvas, old-sweep clip) sit in their own empty `graphicsLayer {}` so they do not re-record the card around them; this halved jank in filled and ECG modes on the API 24 tablet.
+- The head (newest segment) is the per-frame cost: never rebuild its `Path`s every frame (the GPU path cache then misses and rasterizes them on the CPU; filled mode went from 70% to 24% janky on the API 24 tablet). Build the full segment once per sample (`HeadCache`, `Series.headArea`/`headLine`) and per frame only move a `clipRect`/`translate` and the dots.
 - Key `remember` on `Card.colorsKey()`, never on `card.segs` (it carries values that change every sample). Use `Float.NaN` for unreadable slots (`Card.level`, `Card.at`), not `Float?`, so draw loops do not box.
 - Reuse the existing sweep model (fresh slots `0 until head`, old sweep after, erase gap at the head) when changing the chart.
 - Match surrounding code style and comment density. Pixel font `boldpixels` for text.

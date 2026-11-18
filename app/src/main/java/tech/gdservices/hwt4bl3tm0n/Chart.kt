@@ -163,39 +163,50 @@ private fun DrawScope.drawTraces(card: Card, p: Pen, yMax: Float, from: Int, unt
     }
 }
 
-/** Newest segment of every level gliding in from its predecessor (filled if asked), with a bright dot at each tip. */
-private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, filled: Boolean) {
+/** The newest segment's paths per level, rebuilt once per sample: unchanged between samples, so the GPU path cache hits and a frame only moves a clip. */
+private class HeadCache(n: Int) {
+    val fill = Array(n) { Path() }
+    val line = Array(n) { Path() }
+    private var seq = -1L
+    private var yMax = Float.NaN
+    private var w = -1f
+    private var hgt = -1f
+    fun stale(seq: Long, yMax: Float, w: Float, h: Float): Boolean {
+        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.hgt) return false
+        this.seq = seq; this.yMax = yMax; this.w = w; this.hgt = h
+        return true
+    }
+}
+
+/** Newest segment of every level gliding in from its predecessor (filled if asked), revealed up to the glide by a clip, with a bright dot at each tip. */
+private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, filled: Boolean, hc: HeadCache) {
     val f = card.glide()
     val h = card.fresh()
+    val step = stepX()
     val bottom = size.height - 8f * p.d
-    val x0 = 4f + (h - 2) * stepX()
-    val x1 = x0 + f * stepX()
+    val x0 = 4f + (h - 2) * step
+    val x1 = x0 + f * step
     fun y(v: Float) = plotY(v, yMax, p.d)
-    fun tip(j: Int): Float {
+    if (hc.stale(card.seq, yMax, size.width, size.height)) for (j in 0 until lines.count) {
+        hc.fill[j].rewind(); hc.line[j].rewind()
         val prev = card.level(h - 2, j)
         val cur = card.level(h - 1, j)
-        return if (prev.isNaN() || cur.isNaN()) Float.NaN else y(prev + (cur - prev) * f)
+        if (prev.isNaN() || cur.isNaN()) continue
+        hc.fill[j].moveTo(x0, bottom); hc.fill[j].lineTo(x0, y(prev)); hc.fill[j].lineTo(x0 + step, y(cur)); hc.fill[j].lineTo(x0 + step, bottom); hc.fill[j].close()
+        hc.line[j].moveTo(x0, y(prev)); hc.line[j].lineTo(x0 + step, y(cur))
     }
-    if (filled) for (j in lines.count - 1 downTo 0) {
-        val prev = card.level(h - 2, j)
-        val tipY = tip(j)
-        if (prev.isNaN() || tipY.isNaN()) continue
-        p.path.rewind()
-        p.path.moveTo(x0, bottom)
-        p.path.lineTo(x0, y(prev))
-        p.path.lineTo(x1, tipY)
-        p.path.lineTo(x1, bottom)
-        p.path.close()
-        drawPath(p.path, lines.fill[j])
+    clipRect(right = x1) {
+        if (filled) for (j in lines.count - 1 downTo 0) drawPath(hc.fill[j], lines.fill[j])
+        for (j in lines.count - 1 downTo 0) {
+            drawPath(hc.line[j], lines.glow[j], style = p.glow)
+            drawPath(hc.line[j], lines.line[j], style = p.line)
+        }
     }
     for (j in lines.count - 1 downTo 0) {
         val prev = card.level(h - 2, j)
-        val tipY = tip(j)
-        if (prev.isNaN() || tipY.isNaN()) continue
-        val a = Offset(x0, y(prev))
-        val b = Offset(x1, tipY)
-        drawLine(lines.glow[j], a, b, p.glow.width, StrokeCap.Round)
-        drawLine(lines.line[j], a, b, p.line.width, StrokeCap.Round)
+        val cur = card.level(h - 1, j)
+        if (prev.isNaN() || cur.isNaN()) continue
+        val b = Offset(x1, y(prev + (cur - prev) * f))
         drawCircle(lines.glow[j], 7f * p.d, b)
         drawCircle(Color.White, 3f * p.d, b)
     }
@@ -221,6 +232,7 @@ fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
     val yMax = remember(card) { card.yMax() }
     val yTicks = remember(yMax, m.max) { card.yTicks(yMax) }
+    val headCache = remember(lines.count) { HeadCache(lines.count) }
 
     Box(modifier) {
         // static layer: grid (and axes)
@@ -276,7 +288,7 @@ fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
         // head, redrawn every frame
         Canvas(Modifier.fillMaxSize().graphicsLayer {}) { // own layer for the same reason
             frame.longValue
-            drawHead(card, p, yMax, lines, filled)
+            drawHead(card, p, yMax, lines, filled, headCache)
         }
     }
 }
