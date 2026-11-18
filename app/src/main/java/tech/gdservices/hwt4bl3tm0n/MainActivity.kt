@@ -154,6 +154,9 @@ private fun Dashboard(vm: DashboardViewModel) {
     var target by remember(orderKey) { mutableIntStateOf(-1) } // slot under the dragged card, -1 = none
     var offset by remember { mutableStateOf(Offset.Zero) } // read only in the dragged card's graphicsLayer
     val dragEnd = remember { LongArray(1) } // uptime ms of the last drag end
+    // here, not in MetricCard or Chart: the cards are not composed in Grafana and data mode, and the old sweep must keep tracking through them
+    val sweeps = remember { HashMap<String, OldSweep>() }
+    val olds = shown.associate { it.metric.id to sweeps.getOrPut(it.metric.id) { OldSweep(it) }.update(it) }
     val outline = MaterialTheme.colorScheme.primary
     val cardShape = CardDefaults.shape
     CompositionLocalProvider(LocalFrame provides rememberFrameTicker()) { Column(
@@ -179,7 +182,7 @@ private fun Dashboard(vm: DashboardViewModel) {
                         dragEnd[0] = SystemClock.uptimeMillis()
                     }
                     MetricCard(
-                        card,
+                        card, olds.getValue(card.metric.id),
                         Modifier.weight(1f).fillMaxSize()
                             .onGloballyPositioned { bounds[i] = it.boundsInRoot() }
                             .pointerInput(orderKey, i) {
@@ -268,7 +271,7 @@ private fun DataCard(title: String, modifier: Modifier, content: @Composable () 
 }
 
 @Composable
-private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: Mode) {
+private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boolean, mode: Mode) {
     val m = card.metric
     val color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max })
     M3Card(modifier) {
@@ -294,7 +297,6 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
                 }
             }
             val chart = Modifier.weight(1f).fillMaxWidth()
-            val old = remember { OldSweep(card) }.update(card) // here, not in Chart: it must keep tracking while Grafana mode is shown
             if (mode == Mode.GRAFANA) GrafanaChart(card, chart) else Chart(card, old, filled = mode == Mode.FILLED, chart)
         }
     }
