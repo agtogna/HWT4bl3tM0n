@@ -102,14 +102,25 @@ function hwmon() {
   return hwCache.v;
 }
 
+const spikes = [{ until: 0, rpm: 0 }, { until: 0, rpm: 0 }]; // FAKE_FANS only
+function spike(i) { // ~3% chance per request (about every 17 s per fan at the app's 0.5 s poll) to start a 1-5 s spike
+  const s = spikes[i], now = Date.now();
+  if (now >= s.until && Math.random() < 0.03) { s.until = now + 1000 + Math.random() * 4000; s.rpm = 100 + Math.random() * 2200; }
+  return now < s.until ? Math.round(s.rpm) : null;
+}
+
 function render() {
   const blocks = [['/proc/stat', cpuLines], ['/proc/meminfo', memLines], ['/proc/diskstats', diskLines], ['/proc/net/dev', netLines]];
   const out = [];
   for (const [path, fn] of blocks) {
     try { out.push(...fn(fs.readFileSync(path, 'utf8'))); } catch { /* skip block, keep serving the rest */ }
   }
-  try { const e = hwmon(); out.push(...tempLines(e), ...fanLines(e)); } catch { /* same skip rule */ }
-  if (process.env.FAKE_FANS) out.push('node_hwmon_fan_rpm{chip="nct6775",sensor="fan1",label="CPU Fan"} 1450', 'node_hwmon_fan_rpm{chip="nct6775",sensor="fan2",label="Case Fan"} 900'); // manual testing of the FAN card
+  let hot = 30;
+  try { const e = hwmon(); out.push(...tempLines(e), ...fanLines(e)); hot = Math.max(hot, ...e.filter((x) => x.sensor.startsWith('temp') && TEMP_KEEP(x)).map((x) => x.value)); } catch { /* same skip rule */ }
+  if (process.env.FAKE_FANS) { // manual testing of the FAN card: rpm follows the hottest kept temp, +-3% jitter, plus random 1-5 s spikes to 100-2300 rpm per fan
+    const rpm = (k, i) => spike(i) ?? Math.round((600 + 25 * (hot - 30)) * k * (1 + (Math.random() - 0.5) * 0.06));
+    out.push(`node_hwmon_fan_rpm{chip="nct6775",sensor="fan1",label="CPU Fan"} ${rpm(1, 0)}`, `node_hwmon_fan_rpm{chip="nct6775",sensor="fan2",label="Case Fan"} ${rpm(0.6, 1)}`);
+  }
   return out.join('\n') + '\n';
 }
 
@@ -125,6 +136,10 @@ if (require.main === module) {
     } else {
       res.writeHead(404).end();
     }
+  }).on('connection', (s) => { // a silent drop (no FIN) shows up only when the 5 s keep-alive idle timeout closes the socket
+    const who = `${s.remoteAddress}:${s.remotePort}`;
+    console.log(`${new Date().toISOString()} connected ${who}`);
+    s.on('close', () => console.log(`${new Date().toISOString()} disconnected ${who}`));
   }).listen(port, '0.0.0.0', () => {
     console.log(`listening on 0.0.0.0:${port} (all IPv4 interfaces), reachable at:`);
     for (const [name, addrs] of Object.entries(os.networkInterfaces()))
