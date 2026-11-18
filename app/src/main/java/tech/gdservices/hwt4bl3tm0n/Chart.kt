@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
@@ -74,10 +75,11 @@ internal fun Card.yTicks(yMax: Float) =
     if (metric.max != null) listOf(0f, .25f, .5f, .75f, 1f).map { it * yMax } else listOf(0f, yMax / 2, yMax)
 
 /** Per chart segment: fill, glowing outline and dot colors, bright for the current sweep and dim for the previous one. */
-private class Lines(colors: List<Color>, filled: Boolean, stacked: Boolean) {
+/** Stacked fills are the color blended into [bg], so they look translucent but stay opaque and levels below do not tint the ones above. */
+private class Lines(colors: List<Color>, filled: Boolean, stacked: Boolean, bg: Color) {
     val count = colors.size
-    val fill = if (stacked) colors else colors.map { it.copy(alpha = 0.4f) } // unstacked areas overlap, so translucent: they add up where they meet
-    val oldFill = colors.map { it.copy(alpha = if (stacked) 0.35f else 0.15f) }
+    val fill = colors.map { if (stacked) lerp(bg, it, 0.8f) else it.copy(alpha = 0.35f) } // unstacked areas overlap, so translucent: they add up where they meet
+    val oldFill = colors.map { if (stacked) lerp(bg, it, 0.35f) else it.copy(alpha = 0.15f) }
     val line = if (filled) colors.map { lerp(it, Color.White, 0.35f) } else colors // lighter, so the outline shows against its own fill
     val glow = colors.map { it.copy(alpha = 0.25f) }
     val oldLine = line.map { it.copy(alpha = 0.3f) }
@@ -250,7 +252,8 @@ fun Chart(card: Card, old: Card, filled: Boolean, modifier: Modifier) {
     val d = LocalDensity.current.density
     val p = remember(d) { Pen(d) }
     val m = card.metric
-    val lines = remember(card.colorsKey(), filled, m.stacked) { Lines(card.chartColors(), filled, m.stacked) }
+    val bg = MaterialTheme.colorScheme.background
+    val lines = remember(card.colorsKey(), filled, m.stacked, bg) { Lines(card.chartColors(), filled, m.stacked, bg) }
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
     val yMax = remember(card) { card.yMax() }
     val yTicks = remember(yMax, m.max) { card.yTicks(yMax) }

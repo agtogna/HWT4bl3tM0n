@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -11,6 +12,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -39,10 +42,12 @@ internal const val INSET = 2f // dp of headroom so lines at 0 and max are not cl
 internal const val MARGIN = 8f // dp: the filled/ECG chart's own top and bottom margin inside its box; equals TOP so both plots start at the same height
 private const val STEPS = SLOTS - 2 // intervals visible: the newest one is the gliding head
 
-/** Per stack level: line color and a top-down fade fill, rebuilt only when the plot height changes. */
-private class Series(val colors: List<Color>, val d: Float) {
+/** Per stack level: ECG-style glowing line (and tip dot glow) and a top-down fade fill, rebuilt only when the plot height changes. */
+private class Series(val colors: List<Color>, val d: Float, val stacked: Boolean, val bg: Color) {
     val count = colors.size
-    val line = Stroke(1.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val line = Stroke(2.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round) // same pen as the ECG chart
+    val glow = Stroke(8f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val glows = colors.map { it.copy(alpha = 0.25f) }
     val linePath = Path()
     val areaPath = Path()
     val head = HeadCache(count) // the newest full segment per level, rebuilt once per sample so the GPU path cache hits
@@ -52,7 +57,11 @@ private class Series(val colors: List<Color>, val d: Float) {
     fun fill(j: Int, height: Float): Brush {
         if (height != h) {
             h = height
-            fills = colors.map { Brush.verticalGradient(listOf(it.copy(alpha = 0.35f), it.copy(alpha = 0f)), 0f, height) }
+            // stacked levels overlap, so their fades are blended with the background instead of translucent
+            fills = colors.map {
+                val (top, bottom) = if (stacked) lerp(bg, it, 0.8f) to lerp(bg, it, 0.3f) else it.copy(alpha = 0.8f) to it.copy(alpha = 0.3f)
+                Brush.verticalGradient(listOf(top, bottom), 0f, height)
+            }
         }
         return fills[j]
     }
@@ -97,18 +106,18 @@ private fun DrawScope.drawSeries(card: Card, s: Series, yMax: Float) {
             s.areaPath.lineTo(xe, bottom)
             s.areaPath.close()
             drawPath(s.areaPath, s.fill(j, size.height))
+            drawPath(s.linePath, s.glows[j], style = s.glow)
             drawPath(s.linePath, s.colors[j], style = s.line)
         }
     }
 }
 
 /** Newest segment gliding in at the right edge: its full path (from width - step to width) is cached per sample, shifted left by the glide and clipped at the edge. */
-private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float) {
+private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float, f: Float) {
     val d = s.d
     val bottom = baseline(d)
     val w = size.width
     val step = w / STEPS
-    val f = card.glide()
     if (s.head.key.stale(card.seq, yMax, w, size.height)) for (j in 0 until s.count) {
         s.head.fill[j].rewind(); s.head.line[j].rewind()
         val prev = card.at(SLOTS - 2, j)
@@ -121,9 +130,22 @@ private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float) {
         translate(left = (1f - f) * step) {
             for (j in s.count - 1 downTo 0) {
                 drawPath(s.head.fill[j], s.fill(j, size.height))
+                drawPath(s.head.line[j], s.glows[j], style = s.glow)
                 drawPath(s.head.line[j], s.colors[j], style = s.line)
             }
         }
+    }
+}
+
+/** Bright dot at the tip of every line, on the plot's right edge; drawn outside the clipped plot box so it shows whole. Scope = the plot rect. */
+private fun DrawScope.drawDots(card: Card, s: Series, yMax: Float, f: Float) {
+    for (j in s.count - 1 downTo 0) {
+        val prev = card.at(SLOTS - 2, j)
+        val cur = card.at(SLOTS - 1, j)
+        if (prev.isNaN() || cur.isNaN()) continue
+        val b = Offset(size.width, plotY(prev + (cur - prev) * f, yMax, s.d))
+        drawCircle(s.glows[j], 7f * s.d, b)
+        drawCircle(Color.White, 3f * s.d, b)
     }
 }
 
@@ -159,14 +181,15 @@ private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeas
 
 /**
  * Grafana-like time series: a continuous window scrolling left, oldest sample at the left edge and the newest at the right,
- * with labeled y ticks, horizontal grid, time labels and a faded fill under each thin stacked line. No sweep, glow or dots.
+ * with labeled y ticks, horizontal grid, time labels and a faded fill under each stacked line, drawn with the ECG chart's glowing pen and a bright dot at the newest tip. No sweep.
  * Completed samples live in a cached layer re-recorded once per sample and translated per frame; only the newest segment is redrawn.
  */
 @Composable
 fun GrafanaChart(card: Card, modifier: Modifier) {
     val frame = LocalFrame.current
     val d = LocalDensity.current.density
-    val s = remember(card.colorsKey(), d) { Series(card.chartColors(), d) }
+    val bg = MaterialTheme.colorScheme.background
+    val s = remember(card.colorsKey(), d, card.metric.stacked, bg) { Series(card.chartColors(), d, card.metric.stacked, bg) }
     val yMax = remember(card) { card.yMax() }
     val measurer = rememberTextMeasurer()
     val style = remember { axisStyle() }
@@ -181,9 +204,14 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
                     translationX = -card.glide() * size.width / STEPS
                 }
             ) { drawSeries(card, s, yMax) }
-            Canvas(Modifier.fillMaxSize()) {
-                frame.longValue
-                drawHead(card, s, yMax)
+        }
+        // outside the clipped box so the tip dots show whole; head and dots share one glide
+        Canvas(Modifier.fillMaxSize()) {
+            frame.longValue
+            val f = card.glide()
+            inset(LEFT.toPx(), TOP.toPx(), RIGHT.toPx(), BOTTOM.toPx()) {
+                drawHead(card, s, yMax, f)
+                drawDots(card, s, yMax, f)
             }
         }
     }
