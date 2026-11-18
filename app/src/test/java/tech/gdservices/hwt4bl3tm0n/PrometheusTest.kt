@@ -68,3 +68,52 @@ class PrometheusTest {
         assertNull(promMem(emptyMap()).value)
     }
 }
+
+class ScanTargetsTest {
+    @org.junit.Test fun skipsOwnAddressAndCoversTheSubnet() {
+        val t = scanTargets(listOf("192.168.1.10"))
+        org.junit.Assert.assertEquals(253, t.size)
+        org.junit.Assert.assertFalse("192.168.1.10" in t)
+        org.junit.Assert.assertTrue("192.168.1.1" in t && "192.168.1.254" in t)
+    }
+    @org.junit.Test fun twoInterfacesOnOneSubnetAreNotScannedTwice() {
+        val t = scanTargets(listOf("10.0.0.5", "10.0.0.6"))
+        org.junit.Assert.assertEquals(t.distinct(), t)
+        org.junit.Assert.assertEquals(254, t.size)
+    }
+    @org.junit.Test fun backoffDoublesUpToThirtySeconds() {
+        org.junit.Assert.assertEquals(
+            listOf(500L, 1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
+            listOf(0, 1, 2, 3, 4, 5, 6, 50).map(::backoffMs),
+        )
+    }
+}
+
+class HostileInputTest {
+    private val ones = "node_memory_MemTotal_bytes 2048\nnode_memory_MemFree_bytes 1024\nnode_memory_MemAvailable_bytes 1024\n"
+
+    @org.junit.Test fun negativeNanInfAndAbsurdValuesAreDropped() {
+        val p = parseProm(
+            "node_cpu_seconds_total{mode=\"user\"} -5\nnode_cpu_seconds_total{mode=\"idle\"} NaN\n" +
+            "node_disk_read_bytes_total{device=\"sda\"} Infinity\nnode_network_receive_bytes_total{device=\"e\"} 1e300\n" + ones)
+        org.junit.Assert.assertNull(p.cpu); org.junit.Assert.assertNull(p.disk); org.junit.Assert.assertNull(p.net)
+        org.junit.Assert.assertEquals(2L, p.memKb["MemTotal"])
+    }
+    @org.junit.Test fun cpuSecondsAboveCeilingAreDroppedSoTheSumCannotWrap() {
+        val modes = listOf("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+        org.junit.Assert.assertNull(parseProm(modes.joinToString("\n") { "node_cpu_seconds_total{mode=\"$it\"} 2e16" }).cpu)
+    }
+    @org.junit.Test fun byteCountersAboveOnePetabyteStillParse() {
+        val p = parseProm("node_network_receive_bytes_total{device=\"e\"} 2e15\nnode_disk_read_bytes_total{device=\"s\"} 4e15\n")
+        org.junit.Assert.assertEquals(2_000_000_000_000_000L, p.net!![0])
+        org.junit.Assert.assertEquals((4e15 / 512).toLong(), p.disk!![0])
+    }
+    @org.junit.Test fun availableAboveTotalStaysWithinRange() {
+        val v = promMem(mapOf("MemTotal" to 100L, "MemAvailable" to 500L, "MemFree" to 10L)).value!!
+        org.junit.Assert.assertEquals(0f, v, 0f)
+    }
+    @org.junit.Test fun readCappedAcceptsNormalAndRejectsOversize() {
+        org.junit.Assert.assertEquals("abc", readCapped(java.io.StringReader("abc"), 10))
+        org.junit.Assert.assertNull(readCapped(java.io.StringReader("x".repeat(100)), 10))
+    }
+}

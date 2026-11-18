@@ -1,14 +1,42 @@
 package tech.gdservices.hwt4bl3tm0n
 
 import android.os.SystemClock
+import java.io.Reader
+import java.net.Inet4Address
 import java.net.HttpURLConnection
+import java.net.NetworkInterface
 import java.net.URL
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val PORT = 9100
+private const val SCAN_CONCURRENCY = 64
+private const val MAX_BACKOFF_MS = 30_000L
+private const val SCAN_GIVE_UP_MS = 60_000L
+private const val MAX_BODY_CHARS = 1 shl 16 // real output is a few KB; 64 scan probes at once must not be able to fill the heap
+private const val FETCH_DEADLINE_MS = 3000L // the 1 s socket timeouts are per read, so a trickling host would never hit them; the watchdog enforces this total
+// sane per-series ceilings that keep sums and *100 within Long: byte counters can legitimately pass 1e15 (1 PB) on a busy host
+private const val MAX_CPU_SECONDS = 1e12
+private const val MAX_MEM_BYTES = 1e15
+private const val MAX_COUNTER_BYTES = 9e17
+
+// the fetch watchdog: disconnect() aborts a blocking connect/read that the socket timeouts do not
+private val watchdog = ScheduledThreadPoolExecutor(1) { Thread(it, "fetch-watchdog").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
 
 /** Totals of the node_exporter series the dashboard uses; a group missing from the text is null (memKb: empty). */
 internal class Prom(val cpu: CpuTimes?, val memKb: Map<String, Long>, val disk: LongArray?, val net: LongArray?)
@@ -24,8 +52,9 @@ internal fun parseProm(text: String): Prom {
     var read: Double? = null; var written: Double? = null; var rx: Double? = null; var tx: Double? = null
     for (line in text.lineSequence()) {
         val m = PROM_LINE.find(line.trim()) ?: continue // also skips blanks and # comments
-        val v = m.groupValues[3].toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
         val name = m.groupValues[1]
+        val max = if (name == "node_cpu_seconds_total") MAX_CPU_SECONDS else if (name.startsWith("node_memory_")) MAX_MEM_BYTES else MAX_COUNTER_BYTES
+        val v = m.groupValues[3].toDoubleOrNull()?.takeIf { it in 0.0..max } ?: continue // drops NaN, Inf, negative and absurd values
         when {
             name == "node_cpu_seconds_total" -> PROM_MODE.find(m.groupValues[2])?.groupValues?.get(1)
                 ?.takeIf { it in CPU_MODES }?.let { cpu[it] = (cpu[it] ?: 0.0) + v }
@@ -49,6 +78,18 @@ internal fun parseProm(text: String): Prom {
     )
 }
 
+/** Reads at most [maxChars]; null when the body is longer, so a junk host counts as a failure. */
+internal fun readCapped(r: Reader, maxChars: Int): String? {
+    val sb = StringBuilder()
+    val b = CharArray(8192)
+    while (sb.length <= maxChars) {
+        val n = r.read(b)
+        if (n < 0) return sb.toString()
+        sb.append(b, 0, n)
+    }
+    return null
+}
+
 /** MEM from MemAvailable plus the same segments as LocalMetricSource.mem(); null when MemTotal is missing. */
 internal fun promMem(kb: Map<String, Long>): Metric {
     val total = kb["MemTotal"]?.takeIf { it > 0 }?.toFloat()
@@ -58,36 +99,100 @@ internal fun promMem(kb: Map<String, Long>): Metric {
     val sys = (kb["Slab"] ?: 0) + (kb["KernelStack"] ?: 0) + (kb["PageTables"] ?: 0)
     val run = (total.toLong() - free - cache - sys).coerceAtLeast(0)
     fun p(v: Long) = 100f * v / total
-    return Metric("mem", "MEM", 100f * (total - avail) / total, segments = listOf(
+    return Metric("mem", "MEM", 100f * (total - minOf(avail.toFloat(), total)) / total, segments = listOf(
         Segment("sys", p(sys), RED), Segment("run", p(run), BLUE),
         Segment("cache", p(cache), PURPLE), Segment("free", p(free), GREY, chart = false, legend = false),
     ))
 }
 
-private fun unreadable() = listOf(
-    Metric("cpu", "CPU", null), Metric("mem", "MEM", null),
-    Metric("disk", "DISK", null, " MB/s", null), Metric("net", "NET", null, " KB/s", null),
+private fun unreadable(off: Boolean = false) = listOf(
+    Metric("cpu", "CPU", null, off = off), Metric("mem", "MEM", null, off = off),
+    Metric("disk", "DISK", null, " MB/s", null, off = off), Metric("net", "NET", null, " KB/s", null, off = off),
 )
 
-// shortcut: cleartext HTTP, no auth, fixed URL; fine on a trusted LAN, add TLS/config beyond that
-class PrometheusMetricSource(private val url: String) : MetricSource {
+/** Other hosts of each own address's /24, e.g. 192.168.1.10 -> 192.168.1.1..254 minus .10. */
+internal fun scanTargets(own: List<String>): List<String> = own.flatMap { ip ->
+    val net = ip.substringBeforeLast('.')
+    (1..254).map { "$net.$it" }.filter { it != ip }
+}.distinct()
 
-    private fun fetch(): Prom? = try {
-        val c = URL(url).openConnection() as HttpURLConnection
+/** Wait before the next poll or scan after [fails] consecutive failures: INTERVAL_S doubling up to MAX_BACKOFF_MS. */
+internal fun backoffMs(fails: Int): Long {
+    val base = (INTERVAL_S * 1000).toLong()
+    return if (fails <= 0) base else minOf(MAX_BACKOFF_MS, base shl minOf(fails, 6))
+}
+
+// shortcut: assumes a /24; fine on a home LAN, use mDNS/NSD beyond that. getNetworkInterfaces() can be null on some devices: that throws here and the scan finds nothing
+private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfaces().asSequence()
+    .filter { it.isUp && !it.isLoopback }
+    .flatMap { it.inetAddresses.asSequence() }
+    .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
+    .mapNotNull { it.hostAddress }.toList()
+
+// shortcut: cleartext HTTP, no auth; fine on a trusted LAN, add TLS/config beyond that
+/**
+ * Polls [url], or when null finds the server once at start by scanning the local /24s for :9100/metrics (SCAN_CONCURRENCY at a time; retried only until one is found,
+ * and given up after SCAN_GIVE_UP_MS, when the cards show "off" and the flow ends; "off" can land up to FETCH_DEADLINE_MS late, the blocking probes cannot be interrupted).
+ * The flow restarts, and so scans again, whenever the ViewModel's stateIn resubscribes (app backgrounded for more than 5 s).
+ * After a drop it keeps polling the same address, backing off from INTERVAL_S doubling up to MAX_BACKOFF_MS until it answers again;
+ * it still emits an unreadable sample every INTERVAL_S meanwhile, because the charts assume one slot per INTERVAL_S.
+ */
+class PrometheusMetricSource(private val url: String? = null) : MetricSource {
+
+    private fun fetch(target: String): Prom? = try {
+        val c = URL(target).openConnection() as HttpURLConnection
         c.connectTimeout = 1000; c.readTimeout = 1000
+        c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
+        val abort = watchdog.schedule({ c.disconnect() }, FETCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
         try {
-            if (c.responseCode != 200) null else parseProm(c.inputStream.bufferedReader().use { it.readText() })
-        } finally { c.disconnect() }
+            if (c.responseCode != 200) null else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.let(::parseProm)
+        } finally { abort.cancel(false); c.disconnect() }
     } catch (e: Exception) { null }
 
+    /** First host answering with node_cpu_seconds_total. The probes run in a detached scope: blocking ones still in flight after a winner finish alone (watchdog-bounded) instead of delaying the return. */
+    private suspend fun scan(): String? {
+        val found = CompletableDeferred<String?>()
+        val sem = Semaphore(SCAN_CONCURRENCY)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val jobs = runCatching { scanTargets(ownSiteLocalIps()) }.getOrDefault(emptyList()).map { ip ->
+                scope.launch { sem.withPermit {
+                    val u = "http://$ip:$PORT/metrics"
+                    if (!found.isCompleted && fetch(u)?.cpu != null) found.complete(u)
+                } }
+            }
+            scope.launch { jobs.joinAll(); found.complete(null) }
+            return found.await()
+        } finally { scope.cancel() }
+    }
+
     override fun metrics(): Flow<List<Metric>> = flow {
+        var base = url
         var prev: Prom? = null
         var prevT = 0L
+        var fails = 0 // consecutive failed scans or polls
+        val deadline = SystemClock.elapsedRealtime() + SCAN_GIVE_UP_MS
         while (true) {
-            delay((INTERVAL_S * 1000).toLong())
-            val cur = fetch()
+            var wait = backoffMs(fails)
+            if (base == null) wait = wait.coerceAtMost(deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+            var left = wait
+            while (left > 0) {
+                val step = minOf(left, (INTERVAL_S * 1000).toLong())
+                delay(step); left -= step
+                if (left > 0) emit(unreadable())
+            }
+            if (base == null) {
+                emit(unreadable())
+                val left = deadline - SystemClock.elapsedRealtime()
+                base = if (left > 0) withTimeoutOrNull(left) { scan() } else null
+                if (base == null && SystemClock.elapsedRealtime() >= deadline) { emit(unreadable(off = true)); return@flow }
+                fails = if (base == null) fails + 1 else 0
+                continue
+            }
+            val cur = fetch(base)
             val now = SystemClock.elapsedRealtime()
-            if (cur == null) { prev = null; emit(unreadable()); continue }
+            if (cur == null) { prev = null; fails++; emit(unreadable()); continue }
+            fails = 0
             val p = prev
             val secs = (now - prevT) / 1000f
             emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs)))

@@ -22,9 +22,9 @@ The dashboard shows the PC's CPU, MEM, DISK and NET, read over HTTP from a small
 
 1. On the PC: `node server/metrics-server.js` (port 9100).
 2. Open the port: `sudo firewall-cmd --add-port=9100/tcp`.
-3. Set `METRICS_URL` in `MainActivity.kt` to the PC's LAN IP, then rebuild. Tablet and PC must share the network.
+3. Tablet and PC must share the network. The app finds the PC by scanning its own /24 for `:9100/metrics` (64 probes at a time, a few seconds) once at start (retried until found; after 1 minute with no server it gives up and the cards show `off`). If the server stops answering it keeps polling the same address, backing off from 0.5 s up to 30 s. To pin an address instead, pass a URL to `PrometheusMetricSource(url)` in `MainActivity.kt`.
 
-The SD card card is gone: the tablet's own metrics are not shown. If the server is unreachable, all cards read unavailable until it returns.
+The SD card card is gone: the tablet's own metrics are not shown. While a server that was found is unreachable the cards read `n/a` until it returns; if none is found within a minute of start they read `off` and the app stops looking until it is relaunched.
 
 ## Limits
 

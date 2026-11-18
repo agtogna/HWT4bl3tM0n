@@ -7,7 +7,7 @@ data class Segment(val name: String, val value: Float, val color: Long, val char
 
 /**
  * value is the big number in [unit], null when it cannot be read right now.
- * max is the fixed axis maximum (100 for %), null = auto-scale.
+ * max is the fixed axis maximum (100 for %), null = auto-scale. off marks a null value as "no source, gave up" (shown "off" instead of "n/a").
  */
 data class Metric(
     val id: String,
@@ -16,6 +16,7 @@ data class Metric(
     val unit: String = "%",
     val max: Float? = 100f,
     val segments: List<Segment> = emptyList(),
+    val off: Boolean = false,
 )
 
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */

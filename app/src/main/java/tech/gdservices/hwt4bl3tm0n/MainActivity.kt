@@ -72,14 +72,11 @@ private fun levelColor(p: Float?) =
 
 internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else "%.1f%s".format(v, unit)
 
-// edit to the PC's LAN IP running server/metrics-server.js
-private const val METRICS_URL = "http://192.168.1.10:9100/metrics"
-
 private enum class Mode { FILLED, ECG, GRAFANA }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
-        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource(METRICS_URL)) } }
+        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource()) } }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -181,7 +178,7 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(m.label, fontSize = if (compact) 18.sp else 26.sp, fontFamily = Pixel)
                 Spacer(Modifier.weight(1f))
-                Text(m.value?.let { fmt(it, m.unit) } ?: "n/a", fontSize = if (compact) 40.sp else 72.sp, fontFamily = Pixel, color = color)
+                Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = if (compact) 40.sp else 72.sp, fontFamily = Pixel, color = color)
             }
             if (m.max != null) Row(Modifier.fillMaxWidth().height(10.dp)) {
                 m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
