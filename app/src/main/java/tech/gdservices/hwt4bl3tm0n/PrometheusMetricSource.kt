@@ -39,24 +39,36 @@ private const val MAX_COUNTER_BYTES = 9e17
 private val watchdog = ScheduledThreadPoolExecutor(1) { Thread(it, "fetch-watchdog").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
 
 /** Totals of the node_exporter series the dashboard uses; a group missing from the text is null (memKb: empty). */
-internal class Prom(val cpu: CpuTimes?, val memKb: Map<String, Long>, val disk: LongArray?, val net: LongArray?)
+internal class Prom(
+    val cpu: CpuTimes?, val memKb: Map<String, Long>, val disk: LongArray?, val net: LongArray?,
+    val temps: Map<String, Float> = emptyMap(), val fans: Map<String, Float> = emptyMap(), // temps by chip, fans by label or "chip sensor" (Celsius, RPM)
+)
 
 private val PROM_LINE = Regex("""^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)""")
 private val PROM_MODE = Regex("""mode="([^"]*)"""")
+private const val TEMP = "node_hwmon_temp_celsius"
+private const val FAN = "node_hwmon_fan_rpm"
+
+/** Value of [key] in a label set such as `chip="nvme",label="x"`; empty when absent. */
+private fun promLabel(labels: String, key: String): String = PROM_LABELS.getValue(key).find(labels)?.groupValues?.get(1) ?: ""
+private val PROM_LABELS = listOf("chip", "label", "sensor").associateWith { Regex("""\b$it="([^"]*)"""") }
 private val CPU_MODES = listOf("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 
 /** Parses Prometheus text exposition. Disk is in sectors (bytes/512) to match /proc/diskstats, net in bytes, cpu in jiffies (seconds*100). */
 internal fun parseProm(text: String): Prom {
     val cpu = HashMap<String, Double>()
     val mem = HashMap<String, Long>()
+    val temps = HashMap<String, Float>(); val fans = HashMap<String, Float>()
     var read: Double? = null; var written: Double? = null; var rx: Double? = null; var tx: Double? = null
     for (line in text.lineSequence()) {
         val m = PROM_LINE.find(line.trim()) ?: continue // also skips blanks and # comments
         val name = m.groupValues[1]
-        val max = if (name == "node_cpu_seconds_total") MAX_CPU_SECONDS else if (name.startsWith("node_memory_")) MAX_MEM_BYTES else MAX_COUNTER_BYTES
+        val labels = m.groupValues[2]
+        val chip = if (name == TEMP || name == FAN) promLabel(labels, "chip") else ""
+        val max = if (name == TEMP) 150.0 else if (name == FAN) 1e5 else if (name == "node_cpu_seconds_total") MAX_CPU_SECONDS else if (name.startsWith("node_memory_")) MAX_MEM_BYTES else MAX_COUNTER_BYTES
         val v = m.groupValues[3].toDoubleOrNull()?.takeIf { it in 0.0..max } ?: continue // drops NaN, Inf, negative and absurd values
         when {
-            name == "node_cpu_seconds_total" -> PROM_MODE.find(m.groupValues[2])?.groupValues?.get(1)
+            name == "node_cpu_seconds_total" -> PROM_MODE.find(labels)?.groupValues?.get(1)
                 ?.takeIf { it in CPU_MODES }?.let { cpu[it] = (cpu[it] ?: 0.0) + v }
             name.startsWith("node_memory_") && name.endsWith("_bytes") ->
                 mem[name.removePrefix("node_memory_").removeSuffix("_bytes")] = (v / 1024).toLong()
@@ -64,6 +76,13 @@ internal fun parseProm(text: String): Prom {
             name == "node_disk_written_bytes_total" -> written = (written ?: 0.0) + v
             name == "node_network_receive_bytes_total" -> rx = (rx ?: 0.0) + v
             name == "node_network_transmit_bytes_total" -> tx = (tx ?: 0.0) + v
+            chip.isNotEmpty() -> {
+                if (name == TEMP) temps[chip] = maxOf(temps[chip] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
+                else {
+                    val key = promLabel(labels, "label").ifEmpty { "$chip ${promLabel(labels, "sensor")}".trim() }.take(24) // a hostile label must not blow up the legend
+                    fans[key] = maxOf(fans[key] ?: v.toFloat(), v.toFloat())
+                }
+            }
         }
     }
     fun j(k: String) = ((cpu[k] ?: 0.0) * 100).roundToLong()
@@ -75,6 +94,7 @@ internal fun parseProm(text: String): Prom {
         memKb = mem,
         disk = if (read == null && written == null) null else longArrayOf(((read ?: 0.0) / 512).toLong(), ((written ?: 0.0) / 512).toLong()),
         net = if (rx == null && tx == null) null else longArrayOf((rx ?: 0.0).toLong(), (tx ?: 0.0).toLong()),
+        temps = temps, fans = fans,
     )
 }
 
@@ -105,9 +125,30 @@ internal fun promMem(kb: Map<String, Long>): Metric {
     ))
 }
 
+private val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chipset", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
+private val TEMP_COLORS = mapOf("CPU" to RED, "Chipset" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
+private val FAN_COLORS = listOf(BLUE, PURPLE, CYAN, PINK, YELLOW)
+
+/** TEMP: the hottest sensor is the one charted ("max"); per-group values only fill the legend, as nextCards stacks every chart segment. Null when no sensor. */
+internal fun promTemps(t: Map<String, Float>): Metric {
+    val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { it in chips.split('|') }.values.maxOrNull()?.let { name to it } }
+    val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
+    return Metric("temp", "TEMP", hot, " C", 100f, bar = false, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n), chart = false) } +
+        Segment("max", hot, ORANGE, legend = false))
+}
+
+/** FAN: the fastest of all fans is charted ("max"); the first 3 by key are listed, legend-only. Null when no fan. */
+internal fun promFans(f: Map<String, Float>): Metric {
+    val fans = f.toSortedMap().entries.take(3)
+    val top = f.values.maxOrNull() ?: return Metric("fan", "FAN", null, " RPM", null)
+    return Metric("fan", "FAN", top, " RPM", null, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], chart = false) } +
+        Segment("max", top, BLUE, legend = false))
+}
+
 private fun unreadable(off: Boolean = false) = listOf(
     Metric("cpu", "CPU", null, off = off), Metric("mem", "MEM", null, off = off),
     Metric("disk", "DISK", null, " MB/s", null, off = off), Metric("net", "NET", null, " KB/s", null, off = off),
+    Metric("temp", "TEMP", null, " C", 100f, off = off), Metric("fan", "FAN", null, " RPM", null, off = off),
 )
 
 /** Other hosts of each own address's /24, e.g. 192.168.1.10 -> 192.168.1.1..254 minus .10. */
@@ -195,7 +236,7 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
             fails = 0
             val p = prev
             val secs = (now - prevT) / 1000f
-            emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs)))
+            emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
             prev = cur; prevT = now
         }
     }.flowOn(Dispatchers.IO)

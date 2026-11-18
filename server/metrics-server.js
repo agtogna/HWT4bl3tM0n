@@ -53,16 +53,67 @@ function netLines(text) {
   return ['# TYPE node_network_receive_bytes_total counter', ...rx, '# TYPE node_network_transmit_bytes_total counter', ...tx];
 }
 
+// Only the sensors that matter on the dashboard; other hwmon temps are noise.
+const TEMP_KEEP = (e) =>
+  (e.chip === 'coretemp' && e.label === 'Package id 0') ||
+  (e.chip === 'acpitz' && e.sensor === 'temp1') ||
+  (e.chip === 'nvme' && e.label === 'Composite') ||
+  (/^(amdgpu|nvidia|radeon|nouveau)$/.test(e.chip) && e.sensor === 'temp1');
+
+// the app's label parser stops at the first } and a newline ends the line, so neither can pass through
+const esc = (s) => s.replace(/[\\"]/g, '\\$&').replace(/[\r\n]/g, ' ').replace(/}/g, ')');
+const hwmonLabels = (e) => `chip="${esc(e.chip)}",sensor="${e.sensor}",label="${esc(e.label)}"`;
+
+function tempLines(entries) {
+  return ['# TYPE node_hwmon_temp_celsius gauge',
+    ...entries.filter((e) => e.sensor.startsWith('temp') && TEMP_KEEP(e)).map((e) => `node_hwmon_temp_celsius{${hwmonLabels(e)}} ${e.value}`)];
+}
+
+function fanLines(entries) {
+  return ['# TYPE node_hwmon_fan_rpm gauge',
+    ...entries.filter((e) => e.sensor.startsWith('fan')).map((e) => `node_hwmon_fan_rpm{${hwmonLabels(e)}} ${e.value}`)];
+}
+
+// Unreadable files are skipped, not thrown: a sensor vanishing must not crash the server.
+function readHwmon(root = '/sys/class/hwmon') {
+  const read = (p) => { try { return fs.readFileSync(p, 'utf8').trim(); } catch { return null; } };
+  const out = [];
+  for (const dir of fs.readdirSync(root)) {
+    try {
+      const chip = read(`${root}/${dir}/name`);
+      if (chip === null) continue;
+      for (const f of fs.readdirSync(`${root}/${dir}`)) {
+        const m = /^((temp|fan)\d+)_input$/.exec(f);
+        const raw = m && read(`${root}/${dir}/${f}`);
+        if (raw === null || raw === '') continue;
+        const value = Number(raw) / (m[2] === 'temp' ? 1000 : 1);
+        if (!Number.isFinite(value)) continue;
+        out.push({ chip, sensor: m[1], label: read(`${root}/${dir}/${m[1]}_label`) ?? '', value });
+      }
+    } catch { /* skip this hwmon device */ }
+  }
+  return out;
+}
+
+// shortcut: sysfs is re-read at most once a second, fine for one or two pollers; share it per request beyond that.
+let hwCache = { t: 0, v: [] };
+function hwmon() {
+  if (Date.now() - hwCache.t > 1000) hwCache = { t: Date.now(), v: readHwmon() };
+  return hwCache.v;
+}
+
 function render() {
   const blocks = [['/proc/stat', cpuLines], ['/proc/meminfo', memLines], ['/proc/diskstats', diskLines], ['/proc/net/dev', netLines]];
   const out = [];
   for (const [path, fn] of blocks) {
     try { out.push(...fn(fs.readFileSync(path, 'utf8'))); } catch { /* skip block, keep serving the rest */ }
   }
+  try { const e = hwmon(); out.push(...tempLines(e), ...fanLines(e)); } catch { /* same skip rule */ }
+  if (process.env.FAKE_FANS) out.push('node_hwmon_fan_rpm{chip="nct6775",sensor="fan1",label="CPU Fan"} 1450', 'node_hwmon_fan_rpm{chip="nct6775",sensor="fan2",label="Case Fan"} 900'); // manual testing of the FAN card
   return out.join('\n') + '\n';
 }
 
-module.exports = { cpuLines, memLines, diskLines, netLines, render };
+module.exports = { cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render };
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 9100;

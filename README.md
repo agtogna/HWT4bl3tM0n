@@ -18,7 +18,7 @@ Debug APK: `app/build/outputs/apk/debug/`.
 
 ## PC metrics
 
-The dashboard shows the PC's CPU, MEM, DISK and NET, read over HTTP from a small Prometheus-text server.
+The dashboard shows the PC's CPU, MEM, DISK, NET, TEMP and FAN (hwmon sensors; `FAKE_FANS=1` fakes two fans for testing), read over HTTP from a small Prometheus-text server.
 
 1. On the PC: `node server/metrics-server.js` (port 9100).
 2. Open the port: `sudo firewall-cmd --add-port=9100/tcp`.

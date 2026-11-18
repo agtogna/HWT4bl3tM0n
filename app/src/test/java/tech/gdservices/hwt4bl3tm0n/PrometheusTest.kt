@@ -29,6 +29,10 @@ class PrometheusTest {
         node_network_receive_bytes_total{device="wlan0"} 50
         node_network_transmit_bytes_total{device="eth0"} 7
         node_network_transmit_bytes_total{device="wlan0"} 3
+        node_hwmon_temp_celsius{chip="coretemp",sensor="temp1",label="Package id 0"} 45
+        node_hwmon_temp_celsius{chip="nvme",sensor="temp1",label="Composite"} 35.5
+        node_hwmon_fan_rpm{chip="nct6775",sensor="fan1",label="CPU Fan"} 1450
+        node_hwmon_fan_rpm{chip="nct6775",sensor="fan2",label=""} 900
     """.trimIndent()
 
     @Test fun parsesAll() {
@@ -42,6 +46,19 @@ class PrometheusTest {
         assertEquals(1024L, p.memKb["MemFree"])
         assertArrayEquals(longArrayOf(3, 6), p.disk)
         assertArrayEquals(longArrayOf(150, 10), p.net)
+        assertEquals(45f, p.temps["coretemp"])
+        assertEquals(35.5f, p.temps["nvme"])
+        assertEquals(1450f, p.fans["CPU Fan"])
+        assertEquals(900f, p.fans["nct6775 fan2"])
+    }
+
+    @Test fun duplicateHwmonKeyKeepsMax() {
+        val p = parseProm(
+            "node_hwmon_temp_celsius{chip=\"nvme\",sensor=\"temp1\",label=\"Composite\"} 30\n" +
+            "node_hwmon_temp_celsius{chip=\"nvme\",sensor=\"temp1\",label=\"Sensor 2\"} 41.5\n" +
+            "node_hwmon_fan_rpm{chip=\"f\",sensor=\"fan3\",label=\"\"} 700\n")
+        assertEquals(41.5f, p.temps["nvme"])
+        assertEquals(700f, p.fans["f fan3"])
     }
 
     @Test fun missingGroupsAreNull() {
@@ -54,6 +71,7 @@ class PrometheusTest {
         for (t in listOf("", "\n\n", "{{{ ??? \u0000", "node_cpu_seconds_total{mode=\"user\"} abc", "# only comment")) {
             val p = parseProm(t)
             assertNull(p.cpu); assertNull(p.disk); assertNull(p.net); assertTrue(p.memKb.isEmpty())
+            assertTrue(p.temps.isEmpty() && p.fans.isEmpty())
         }
     }
 
@@ -99,6 +117,15 @@ class HostileInputTest {
         org.junit.Assert.assertNull(p.cpu); org.junit.Assert.assertNull(p.disk); org.junit.Assert.assertNull(p.net)
         org.junit.Assert.assertEquals(2L, p.memKb["MemTotal"])
     }
+    @org.junit.Test fun hwmonHostileValuesAreDropped() {
+        val p = parseProm(
+            "node_hwmon_temp_celsius{chip=\"c\",sensor=\"t1\",label=\"a\"} -300\n" +
+            "node_hwmon_temp_celsius{chip=\"c\",sensor=\"t2\",label=\"b\"} 1e9\n" +
+            "node_hwmon_temp_celsius{chip=\"c\",sensor=\"t3\",label=\"c\"} NaN\n" +
+            "node_hwmon_fan_rpm{chip=\"f\",sensor=\"fan1\",label=\"d\"} -1\n" +
+            "node_hwmon_fan_rpm{chip=\"f\",sensor=\"fan2\",label=\"e\"} 1e9\n")
+        org.junit.Assert.assertTrue(p.temps.isEmpty()); org.junit.Assert.assertTrue(p.fans.isEmpty())
+    }
     @org.junit.Test fun cpuSecondsAboveCeilingAreDroppedSoTheSumCannotWrap() {
         val modes = listOf("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
         org.junit.Assert.assertNull(parseProm(modes.joinToString("\n") { "node_cpu_seconds_total{mode=\"$it\"} 2e16" }).cpu)
@@ -115,5 +142,41 @@ class HostileInputTest {
     @org.junit.Test fun readCappedAcceptsNormalAndRejectsOversize() {
         org.junit.Assert.assertEquals("abc", readCapped(java.io.StringReader("abc"), 10))
         org.junit.Assert.assertNull(readCapped(java.io.StringReader("x".repeat(100)), 10))
+    }
+    @org.junit.Test fun tempsHottestWinsAndGpuIsOptional() {
+        val t = mapOf("coretemp" to 45f, "acpitz" to 30f, "nvme" to 35f)
+        val m = promTemps(t)
+        org.junit.Assert.assertEquals(45f, m.value!!, 0f); org.junit.Assert.assertEquals(100f, m.max!!, 0f)
+        org.junit.Assert.assertEquals(" C", m.unit)
+        org.junit.Assert.assertEquals(listOf("CPU", "Chipset", "Disk"), m.segments.filter { it.legend }.map { it.name })
+        val g = promTemps(t + ("amdgpu" to 70f))
+        org.junit.Assert.assertEquals(70f, g.value!!, 0f)
+        org.junit.Assert.assertEquals(listOf("CPU", "Chipset", "GPU", "Disk"), g.segments.filter { it.legend }.map { it.name })
+    }
+    @org.junit.Test fun tempsOnlyOneChartSegment() {
+        val m = promTemps(mapOf("coretemp" to 45f, "nvme" to 35f))
+        val c = m.segments.filter { it.chart }
+        org.junit.Assert.assertEquals(1, c.size); org.junit.Assert.assertEquals(m.value!!, c[0].value, 0f)
+    }
+    @org.junit.Test fun fansFastestWinsCapsAtThreeAndEmptyIsNull() {
+        val m = promFans(mapOf("a" to 100f, "b" to 300f))
+        org.junit.Assert.assertEquals(300f, m.value!!, 0f); org.junit.Assert.assertNull(m.max)
+        org.junit.Assert.assertEquals(" RPM", m.unit)
+        org.junit.Assert.assertEquals(1, m.segments.count { it.chart })
+        org.junit.Assert.assertEquals(3, promFans(('a'..'f').associate { "$it" to 10f }).segments.count { it.legend })
+        val six = promFans(('a'..'f').associate { "$it" to if (it == 'f') 900f else 10f })
+        org.junit.Assert.assertEquals(900f, six.value!!, 0f)
+        org.junit.Assert.assertEquals(900f, six.segments.single { it.chart }.value, 0f)
+        org.junit.Assert.assertNull(promFans(emptyMap()).value); org.junit.Assert.assertNull(promTemps(emptyMap()).value)
+    }
+    @org.junit.Test fun fmtUnits() {
+        org.junit.Assert.assertEquals("1450 RPM", fmt(1450f, " RPM")); org.junit.Assert.assertEquals("5%", fmt(5f, "%")); org.junit.Assert.assertEquals("2.5 KB/s", fmt(2.5f, " KB/s"))
+    }
+    @org.junit.Test fun tempHasNoBarAndNegativeTempIsDropped() {
+        org.junit.Assert.assertFalse(promTemps(mapOf("coretemp" to 45f)).bar); org.junit.Assert.assertFalse(promTemps(emptyMap()).bar)
+        org.junit.Assert.assertTrue(parseProm("node_hwmon_temp_celsius{chip=\"coretemp\"} -5\n").temps.isEmpty())
+    }
+    @org.junit.Test fun fanWithoutLabelsHasNoTrailingSpace() {
+        org.junit.Assert.assertEquals(setOf("f"), parseProm("node_hwmon_fan_rpm{chip=\"f\"} 5\n").fans.keys)
     }
 }

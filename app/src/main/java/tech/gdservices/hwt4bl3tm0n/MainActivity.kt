@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -70,7 +71,7 @@ private val LabelColor = Color.White.copy(alpha = 0.75f)
 private fun levelColor(p: Float?) =
     if (p == null) Color.Gray else Color.hsv(120f * (1f - p.coerceIn(0f, 100f) / 100f), 0.8f, 0.9f)
 
-internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else "%.1f%s".format(v, unit)
+internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
 
 private enum class Mode { FILLED, ECG, GRAFANA }
 
@@ -180,12 +181,12 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
                 Spacer(Modifier.weight(1f))
                 Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = if (compact) 40.sp else 72.sp, fontFamily = Pixel, color = color)
             }
-            if (m.max != null) Row(Modifier.fillMaxWidth().height(10.dp)) {
+            if (m.bar) Row(Modifier.fillMaxWidth().height(10.dp)) {
                 m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 m.segments.filter { it.legend }.forEach {
-                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.2f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel)
+                    Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.2f) LabelColor else c }, if (compact) 12.sp else 16.sp, fontFamily = Pixel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             val chart = Modifier.weight(1f).fillMaxWidth()

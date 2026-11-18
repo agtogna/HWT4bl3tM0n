@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { cpuLines, memLines, diskLines, netLines } = require('./metrics-server');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon } = require('./metrics-server');
 
 test('cpuLines uses aggregate line only, jiffies/100', () => {
   const out = cpuLines('cpu  100 10 50 1000 5 2 3 0 0 0\ncpu0 999 999 999 999 999 999 999 999 0 0\n');
@@ -44,4 +47,47 @@ test('netLines skips lo, handles glued colon', () => {
   assert.ok(!out.includes('device="lo"'));
   assert.ok(out.includes('node_network_receive_bytes_total{device="eth0"} 123'));
   assert.ok(out.includes('node_network_transmit_bytes_total{device="eth0"} 456'));
+});
+
+test('tempLines keeps only known chips', () => {
+  const out = tempLines([
+    { chip: 'coretemp', sensor: 'temp1', label: 'Package id 0', value: 45 },
+    { chip: 'coretemp', sensor: 'temp2', label: 'Core 0', value: 40 },
+    { chip: 'acpitz', sensor: 'temp1', label: '', value: 30 },
+    { chip: 'nvme', sensor: 'temp1', label: 'Composite', value: 35.85 },
+    { chip: 'nvme', sensor: 'temp2', label: 'Sensor 1', value: 50 },
+    { chip: 'iwlwifi_1', sensor: 'temp1', label: '', value: 41 },
+    { chip: 'amdgpu', sensor: 'temp1', label: 'edge', value: 55 },
+  ]);
+  assert.ok(out.includes('# TYPE node_hwmon_temp_celsius gauge'));
+  assert.ok(out.includes('node_hwmon_temp_celsius{chip="coretemp",sensor="temp1",label="Package id 0"} 45'));
+  assert.ok(out.includes('node_hwmon_temp_celsius{chip="nvme",sensor="temp1",label="Composite"} 35.85'));
+  assert.ok(out.includes('node_hwmon_temp_celsius{chip="amdgpu",sensor="temp1",label="edge"} 55'));
+  assert.ok(!out.some((l) => l.includes('Core 0') || l.includes('Sensor 1') || l.includes('iwlwifi')));
+});
+
+test('fanLines emits every fan, TYPE only when none', () => {
+  const out = fanLines([{ chip: 'nct6775', sensor: 'fan1', label: 'CPU Fan', value: 1450 }]);
+  assert.ok(out.includes('node_hwmon_fan_rpm{chip="nct6775",sensor="fan1",label="CPU Fan"} 1450'));
+  assert.deepStrictEqual(fanLines([]), ['# TYPE node_hwmon_fan_rpm gauge']);
+});
+
+test('readHwmon reads temps in C and skips unreadable chips', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hwmon-'));
+  try {
+    fs.mkdirSync(path.join(root, 'hwmon0'));
+    fs.writeFileSync(path.join(root, 'hwmon0', 'name'), 'coretemp\n');
+    fs.writeFileSync(path.join(root, 'hwmon0', 'temp1_input'), '45500\n');
+    fs.writeFileSync(path.join(root, 'hwmon0', 'temp1_label'), 'Package id 0\n');
+    fs.mkdirSync(path.join(root, 'hwmon1')); // no name file: skipped
+    const out = readHwmon(root);
+    assert.deepStrictEqual(out, [{ chip: 'coretemp', sensor: 'temp1', label: 'Package id 0', value: 45.5 }]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('label values cannot break the exposition line', () => {
+  const out = fanLines([{ chip: 'c', sensor: 'fan1', label: 'a"b\\c}\nd', value: 1 }]).join('\n');
+  assert.ok(out.includes('label="a\\"b\\\\c) d"'));
 });

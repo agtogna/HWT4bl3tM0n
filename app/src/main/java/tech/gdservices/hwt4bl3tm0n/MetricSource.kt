@@ -17,6 +17,7 @@ data class Metric(
     val max: Float? = 100f,
     val segments: List<Segment> = emptyList(),
     val off: Boolean = false,
+    val bar: Boolean = max != null, // stacked share bar; only meaningful when the segments sum to max
 )
 
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */
