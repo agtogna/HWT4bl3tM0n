@@ -51,6 +51,7 @@ class DashboardViewModel(private val source: MetricSource, private val store: Ca
     private var acc = store?.load().orEmpty()
     private val _cards = MutableStateFlow<List<Card>>(emptyList())
     val cards: StateFlow<List<Card>> = _cards.asStateFlow()
+    val raw: StateFlow<List<String>> get() = source.raw
     private var metricsJob: Job? = null
     private var lastSave = 0L
     // conflated: only the newest snapshot is written, and one writer keeps writes in order

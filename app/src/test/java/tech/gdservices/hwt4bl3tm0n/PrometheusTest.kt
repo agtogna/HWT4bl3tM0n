@@ -179,3 +179,35 @@ class HostileInputTest {
         org.junit.Assert.assertEquals(setOf("f"), parseProm("node_hwmon_fan_rpm{chip=\"f\"} 5\n").fans.keys)
     }
 }
+
+class RawColorTest {
+    private val fans = listOf(
+        "node_hwmon_fan_rpm{chip=\"c\",sensor=\"fan2\",label=\"Case Fan\"} 500",
+        "node_hwmon_fan_rpm{chip=\"c\",sensor=\"fan1\",label=\"CPU Fan\"} 900",
+        "node_hwmon_fan_rpm{chip=\"c\",sensor=\"fan3\",label=\"Bad Fan\"} NaN", // the parser drops it, so it takes no color slot
+        "node_hwmon_fan_rpm{chip=\"c\",sensor=\"fan1\",label=\"CPU Fan\"} 901", // same fan twice: one slot
+    )
+
+    @Test fun fanKeysAreSortedDistinctAndValid() {
+        assertEquals(listOf("CPU Fan", "Case Fan"), rawFanKeys(fans))
+    }
+
+    @Test fun colorsFollowTheSegments() {
+        val k = rawFanKeys(fans)
+        assertEquals(GREEN, rawColor("node_cpu_seconds_total{mode=\"nice\"} 1", k))
+        assertEquals(RED, rawColor("node_cpu_seconds_total{mode=\"irq\"} 1", k))
+        assertEquals(GREY, rawColor("node_cpu_seconds_total{mode=\"idle\"} 1", k))
+        assertEquals(PURPLE, rawColor("node_memory_Cached_bytes 1", k))
+        assertNull(rawColor("node_memory_MemTotal_bytes 1", k))
+        assertEquals(PINK, rawColor("node_disk_written_bytes_total{device=\"d\"} 1", k))
+        assertEquals(MAGENTA, rawColor("node_network_transmit_bytes_total{device=\"d\"} 1", k))
+        assertEquals(CYAN, rawColor("node_hwmon_temp_celsius{chip=\"nvme\",sensor=\"t\",label=\"\"} 30", k))
+        assertEquals(BLUE, rawColor(fans[1], k)) // first fan by sorted name
+        assertEquals(GREEN, rawColor(fans[0], k))
+    }
+
+    @Test fun rejectedOrUnknownLinesHaveNoColor() {
+        assertNull(rawColor("node_hwmon_temp_celsius{chip=\"nvme\"} NaN", emptyList()))
+        assertNull(rawColor("something_else 1", emptyList()))
+    }
+}

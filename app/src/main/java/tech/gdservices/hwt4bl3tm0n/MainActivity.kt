@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card as M3Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -52,9 +54,13 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -64,6 +70,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.StateFlow
 
 internal val Pixel = FontFamily(Font(R.font.boldpixels))
 private val LabelColor = Color.White.copy(alpha = 0.75f)
@@ -98,7 +105,7 @@ internal fun fmtAxis(v: Float, unit: String, ref: Float = v, withUnit: Boolean =
     return if (withUnit && u.isNotEmpty()) "$n\n$u" else n
 }
 
-private enum class Mode { FILLED, ECG, GRAFANA }
+private enum class Mode { FILLED, ECG, GRAFANA, DATA }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
@@ -156,7 +163,9 @@ private fun Dashboard(vm: DashboardViewModel) {
             .statusBarsPadding().padding(12.dp),
         gap
     ) {
-        for (r in 0 until rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
+        val data = Mode.entries[mode] == Mode.DATA
+        if (data) DataView(vm.raw, shown, Modifier.weight(1f).fillMaxWidth(), gap)
+        for (r in 0 until if (data) 0 else rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
             for (c in 0 until cols) {
                 val i = r * cols + c
                 val card = shown.getOrNull(i)
@@ -199,6 +208,65 @@ private fun Dashboard(vm: DashboardViewModel) {
     } }
 }
 
+// the formula behind each card's number, built from the series names the parser reads (PrometheusMetricSource.kt) so it cannot drift; static, so only the values next to it recompose.
+// Δ = change since the previous poll, Δt = seconds between them
+private val SOURCES = mapOf(
+    "cpu" to """CPU = usr + sys + iow
+usr = Δ($CPU{mode="user"} + $CPU{mode="nice"}) / Δtotal
+sys = Δ($CPU{mode="system"} + $CPU{mode="irq"} + $CPU{mode="softirq"}) / Δtotal
+iow = Δ$CPU{mode="iowait"} / Δtotal
+total = sum of $CPU over all modes""",
+    "mem" to "MEM = (${MEM}MemTotal_bytes - ${MEM}MemAvailable_bytes) / ${MEM}MemTotal_bytes",
+    "disk" to "DISK = Δ($DISK_READ + $DISK_WRITTEN) / Δt",
+    "net" to "NET = Δ($NET_RX + $NET_TX) / Δt",
+    "temp" to "TEMP = max of " + TEMP_NAMES.joinToString(", ") { (chips, name) -> """$TEMP{chip="${chips.replace("|", "\"|\"")}"} ($name)""" },
+    "fan" to "FAN = max of $FAN over all fans",
+)
+
+/** The raw lines with each value in the color of the chart segment it feeds. */
+private fun rawText(lines: List<String>) = buildAnnotatedString {
+    val fans = rawFanKeys(lines)
+    lines.forEachIndexed { i, l ->
+        if (i > 0) append('\n')
+        val cut = l.lastIndexOf(' ') + 1 // the value follows the last space
+        append(l, 0, cut)
+        val c = rawColor(l, fans)?.let { Color(it) }?.let { c -> if (c.luminance() < 0.1f) LabelColor else c }
+        if (c == null) append(l.substring(cut)) else withStyle(SpanStyle(color = c)) { append(l.substring(cut)) }
+    }
+}
+
+/** Fourth mode: two big cards, the incoming text on the left and how it maps to the metric cards on the right. */
+@Composable
+private fun DataView(raw: StateFlow<List<String>>, cards: List<Card>, modifier: Modifier, gap: Arrangement.Horizontal) {
+    val lines by raw.collectAsStateWithLifecycle()
+    Row(modifier, gap) {
+        DataCard("INPUT", Modifier.weight(1f).fillMaxSize()) {
+            Text(if (lines.isEmpty()) AnnotatedString("n/a") else remember(lines) { rawText(lines) }, fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
+        }
+        DataCard("MAPPING", Modifier.weight(1f).fillMaxSize()) {
+            cards.forEach { c ->
+                val m = c.metric
+                Column {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(m.label, fontSize = 22.sp, fontFamily = Pixel)
+                        Spacer(Modifier.weight(1f))
+                        Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = 30.sp, fontFamily = Pixel, color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max }))
+                    }
+                    if (lines.isNotEmpty()) Text(SOURCES[m.id].orEmpty(), fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DataCard(title: String, modifier: Modifier, content: @Composable () -> Unit) = M3Card(modifier) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontSize = 30.sp, fontFamily = Pixel)
+        content()
+    }
+}
+
 @Composable
 private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: Mode) {
     val m = card.metric
@@ -226,7 +294,8 @@ private fun MetricCard(card: Card, modifier: Modifier, compact: Boolean, mode: M
                 }
             }
             val chart = Modifier.weight(1f).fillMaxWidth()
-            if (mode == Mode.GRAFANA) GrafanaChart(card, chart) else Chart(card, filled = mode == Mode.FILLED, chart)
+            val old = remember { OldSweep(card) }.update(card) // here, not in Chart: it must keep tracking while Grafana mode is shown
+            if (mode == Mode.GRAFANA) GrafanaChart(card, chart) else Chart(card, old, filled = mode == Mode.FILLED, chart)
         }
     }
 }

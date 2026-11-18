@@ -45,7 +45,7 @@ internal fun decodeCards(bytes: ByteArray, t: Long): List<Card> = runCatching {
 
 /**
  * The same samples as the previous sweep: oldest first, head back at slot 0, seq set so the next sample starts a new sweep (head == (seq + 1) % SLOTS holds),
- * so the chart draws them dimmed and the live sweep overwrites them from the left.
+ * so the chart draws them dimmed and the live sweep draws over them from the left.
  */
 internal fun Card.asOldSweep() = Card(metric, segs, Array(SLOTS) { slots[(head + it) % SLOTS] }, 0, t, (seq / SLOTS) * SLOTS + SLOTS - 1, yHi)
 

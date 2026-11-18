@@ -16,6 +16,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.joinAll
@@ -28,6 +30,8 @@ private const val PORT = 9100
 private const val SCAN_CONCURRENCY = 64
 private const val MAX_BACKOFF_MS = 30_000L
 private const val SCAN_GIVE_UP_MS = 60_000L
+private const val MAX_RAW_LINE = 200 // chars; a junk host must not make the data view lay out one huge line every second
+private const val MAX_RAW_LINES = 60 // the data view shows the body as is; real output is about 35 lines
 private const val MAX_BODY_CHARS = 1 shl 16 // real output is a few KB; 64 scan probes at once must not be able to fill the heap
 private const val FETCH_DEADLINE_MS = 3000L // the 1 s socket timeouts are per read, so a trickling host would never hit them; the watchdog enforces this total
 // sane per-series ceilings that keep sums and *100 within Long: byte counters can legitimately pass 1e15 (1 PB) on a busy host
@@ -46,13 +50,50 @@ internal class Prom(
 
 private val PROM_LINE = Regex("""^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)""")
 private val PROM_MODE = Regex("""mode="([^"]*)"""")
-private const val TEMP = "node_hwmon_temp_celsius"
-private const val FAN = "node_hwmon_fan_rpm"
+// the series names of the Prometheus text; the data view's formulas (MainActivity SOURCES) are built from these
+internal const val CPU = "node_cpu_seconds_total"
+internal const val MEM = "node_memory_"
+internal const val DISK_READ = "node_disk_read_bytes_total"
+internal const val DISK_WRITTEN = "node_disk_written_bytes_total"
+internal const val NET_RX = "node_network_receive_bytes_total"
+internal const val NET_TX = "node_network_transmit_bytes_total"
+internal const val TEMP = "node_hwmon_temp_celsius"
+internal const val FAN = "node_hwmon_fan_rpm"
 
 /** Value of [key] in a label set such as `chip="nvme",label="x"`; empty when absent. */
 private fun promLabel(labels: String, key: String): String = PROM_LABELS.getValue(key).find(labels)?.groupValues?.get(1) ?: ""
 private val PROM_LABELS = listOf("chip", "label", "sensor").associateWith { Regex("""\b$it="([^"]*)"""") }
 private val CPU_MODES = listOf("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+
+/** [text] as a number, or null for NaN, Inf, negative and absurd values (the ceiling depends on the series [name]). */
+private fun promValue(name: String, text: String): Double? {
+    val max = if (name == TEMP) 150.0 else if (name == FAN) 1e5 else if (name == CPU) MAX_CPU_SECONDS else if (name.startsWith(MEM)) MAX_MEM_BYTES else MAX_COUNTER_BYTES
+    return text.toDoubleOrNull()?.takeIf { it in 0.0..max }
+}
+
+/** Name of a fan: its label, else "chip sensor". */
+private fun fanKey(labels: String) = promLabel(labels, "label").ifEmpty { "${promLabel(labels, "chip")} ${promLabel(labels, "sensor")}".trim() }.take(24) // a hostile label must not blow up the legend
+
+/** Fan names of the raw [lines] in legend order (sorted, as promFans lists them). */
+internal fun rawFanKeys(lines: List<String>): List<String> = lines.mapNotNull { l -> PROM_LINE.find(l.trim())?.takeIf { it.groupValues[1] == FAN && promValue(FAN, it.groupValues[3]) != null }?.let { fanKey(it.groupValues[2]) } }.distinct().sorted()
+
+/** ARGB of the chart segment a raw line feeds, the same as on the cards; null when the line feeds none (MemTotal, MemAvailable). [fans] is rawFanKeys of the same lines. */
+internal fun rawColor(line: String, fans: List<String>): Long? {
+    val m = PROM_LINE.find(line.trim()) ?: return null
+    val name = m.groupValues[1]; val labels = m.groupValues[2]
+    if (promValue(name, m.groupValues[3]) == null) return null // the parser drops this line, so it feeds no card
+    return when {
+        name == CPU -> when (PROM_MODE.find(labels)?.groupValues?.get(1)) { "user", "nice" -> GREEN; "system", "irq", "softirq" -> RED; "iowait" -> ORANGE; else -> GREY }
+        name.startsWith(MEM) -> when (name.removePrefix(MEM).removeSuffix("_bytes")) { "Buffers", "Cached" -> PURPLE; "Slab", "KernelStack", "PageTables" -> RED; "MemFree" -> GREY; else -> null }
+        name == DISK_READ -> CYAN
+        name == DISK_WRITTEN -> PINK
+        name == NET_RX -> YELLOW
+        name == NET_TX -> MAGENTA
+        name == TEMP -> TEMP_NAMES.firstOrNull { promLabel(labels, "chip") in it.first.split('|') }?.let { TEMP_COLORS.getValue(it.second) }
+        name == FAN -> FAN_COLORS[fans.indexOf(fanKey(labels)).coerceAtLeast(0) % FAN_COLORS.size]
+        else -> null
+    }
+}
 
 /** Parses Prometheus text exposition. Disk is in sectors (bytes/512) to match /proc/diskstats, net in bytes, cpu in jiffies (seconds*100). */
 internal fun parseProm(text: String): Prom {
@@ -65,21 +106,20 @@ internal fun parseProm(text: String): Prom {
         val name = m.groupValues[1]
         val labels = m.groupValues[2]
         val chip = if (name == TEMP || name == FAN) promLabel(labels, "chip") else ""
-        val max = if (name == TEMP) 150.0 else if (name == FAN) 1e5 else if (name == "node_cpu_seconds_total") MAX_CPU_SECONDS else if (name.startsWith("node_memory_")) MAX_MEM_BYTES else MAX_COUNTER_BYTES
-        val v = m.groupValues[3].toDoubleOrNull()?.takeIf { it in 0.0..max } ?: continue // drops NaN, Inf, negative and absurd values
+        val v = promValue(name, m.groupValues[3]) ?: continue
         when {
-            name == "node_cpu_seconds_total" -> PROM_MODE.find(labels)?.groupValues?.get(1)
+            name == CPU -> PROM_MODE.find(labels)?.groupValues?.get(1)
                 ?.takeIf { it in CPU_MODES }?.let { cpu[it] = (cpu[it] ?: 0.0) + v }
-            name.startsWith("node_memory_") && name.endsWith("_bytes") ->
-                mem[name.removePrefix("node_memory_").removeSuffix("_bytes")] = (v / 1024).toLong()
-            name == "node_disk_read_bytes_total" -> read = (read ?: 0.0) + v
-            name == "node_disk_written_bytes_total" -> written = (written ?: 0.0) + v
-            name == "node_network_receive_bytes_total" -> rx = (rx ?: 0.0) + v
-            name == "node_network_transmit_bytes_total" -> tx = (tx ?: 0.0) + v
+            name.startsWith(MEM) && name.endsWith("_bytes") ->
+                mem[name.removePrefix(MEM).removeSuffix("_bytes")] = (v / 1024).toLong()
+            name == DISK_READ -> read = (read ?: 0.0) + v
+            name == DISK_WRITTEN -> written = (written ?: 0.0) + v
+            name == NET_RX -> rx = (rx ?: 0.0) + v
+            name == NET_TX -> tx = (tx ?: 0.0) + v
             chip.isNotEmpty() -> {
                 if (name == TEMP) temps[chip] = maxOf(temps[chip] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
                 else {
-                    val key = promLabel(labels, "label").ifEmpty { "$chip ${promLabel(labels, "sensor")}".trim() }.take(24) // a hostile label must not blow up the legend
+                    val key = fanKey(labels)
                     fans[key] = maxOf(fans[key] ?: v.toFloat(), v.toFloat())
                 }
             }
@@ -125,7 +165,7 @@ internal fun promMem(kb: Map<String, Long>): Metric {
     ))
 }
 
-private val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chip", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
+internal val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chip", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
 private val TEMP_COLORS = mapOf("CPU" to RED, "Chip" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
 private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 
@@ -178,7 +218,10 @@ private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfa
  */
 class PrometheusMetricSource(private val url: String? = null) : MetricSource {
 
-    private fun fetch(target: String, reuse: Boolean = false): Prom? = try {
+    private val _raw = MutableStateFlow(emptyList<String>())
+    override val raw: StateFlow<List<String>> = _raw
+
+    private fun fetch(target: String, reuse: Boolean = false, onBody: ((String) -> Unit)? = null): Prom? = try {
         val c = URL(target).openConnection() as HttpURLConnection
         c.connectTimeout = 1000; c.readTimeout = 1000
         c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
@@ -186,7 +229,7 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
         var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
         try {
             if (c.responseCode != 200) null
-            else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.also { pooled = reuse }?.let(::parseProm)
+            else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.also { pooled = reuse; onBody?.invoke(it) }?.let(::parseProm)
         } finally { abort.cancel(false); if (!pooled) c.disconnect() }
     } catch (e: Exception) { null }
 
@@ -233,10 +276,10 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
                 continue
             }
             val t0 = SystemClock.elapsedRealtime()
-            val cur = fetch(base, reuse = true)
+            val cur = fetch(base, reuse = true) { body -> _raw.value = body.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.take(MAX_RAW_LINES).map { it.take(MAX_RAW_LINE) }.toList() }
             val now = SystemClock.elapsedRealtime()
             fetchMs = now - t0
-            if (cur == null) { prev = null; fails++; emit(unreadable()); continue }
+            if (cur == null) { prev = null; fails++; _raw.value = emptyList(); emit(unreadable()); continue }
             fails = 0
             val p = prev
             val secs = (now - prevT) / 1000f

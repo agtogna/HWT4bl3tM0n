@@ -14,7 +14,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -38,7 +37,6 @@ private val Paper = Color(0xFF33FF66).copy(alpha = 0.12f)
 private const val GRID_COLS = 6
 private const val PAPER_COLS = 12
 private const val PAPER_ROWS = 4
-private const val ERASE_GAP = 1.5f // slots of blank between the head and the old sweep
 
 private const val FRAME_NS = 30_000_000L // ~30 fps: ticks closer than this are skipped, so on a 60 Hz display every second vsync redraws
 
@@ -172,6 +170,18 @@ private fun DrawScope.drawTraces(card: Card, p: Pen, yMax: Float, from: Int, unt
     }
 }
 
+/** The last card seen before the sweep changed: the ring overwrites the previous sweep behind the head, so the whole of it is kept here. */
+internal class OldSweep(first: Card) {
+    private var last = first
+    private var sweep = first.sweep()
+    private var old = first
+    fun update(card: Card): Card {
+        if (card.sweep() != sweep) { sweep = card.sweep(); old = last }
+        last = card
+        return old
+    }
+}
+
 /** Remembers what the head paths were built for; true when they must be rebuilt. */
 internal class HeadKey {
     private var seq = -1L
@@ -227,22 +237,20 @@ private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, fi
 }
 
 /**
- * Chart of a ring buffer: the write head sweeps left to right and, once it wraps, overwrites the previous sweep,
- * which stays visible (dimmed) ahead of a small gap at the head. Every stack level gets a glowing outline with a bright dot
+ * Chart of a ring buffer: the write head sweeps left to right and, once it wraps, draws over the previous sweep,
+ * which stays visible (dimmed) in the background, also behind the head. Every stack level gets a glowing outline with a bright dot
  * at the head. filled adds the stacked areas under the lines and a dashed grid with axes; otherwise it is a heart-monitor
  * view on a faint green grid. The newest point glides in from its predecessor over one sample interval, so the head moves
  * smoothly (the chart lags real time by one interval). Grid, completed samples and old sweep live in cached layers
- * (grid on scale change, completed samples once per sample, old sweep once per sweep); each frame only moves the old-sweep clip and redraws the newest segment, without allocating.
+ * (grid on scale change, completed samples once per sample, old sweep once per sweep); each frame only redraws the newest segment, without allocating.
  */
 @Composable
-fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
+fun Chart(card: Card, old: Card, filled: Boolean, modifier: Modifier) {
     val frame = LocalFrame.current
     val d = LocalDensity.current.density
     val p = remember(d) { Pen(d) }
     val m = card.metric
     val lines = remember(card.colorsKey(), filled, m.stacked) { Lines(card.chartColors(), filled, m.stacked) }
-    // first card of this sweep (or of this composition): slots from its head on are still the previous sweep, so the old layer re-records once per sweep
-    val old = remember(card.sweep()) { card }
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
     val yMax = remember(card) { card.yMax() }
     val yTicks = remember(yMax, m.max) { card.yTicks(yMax) }
@@ -283,27 +291,17 @@ fun Chart(card: Card, filled: Boolean, modifier: Modifier) {
                 }
             }
 
+            // previous sweep, whole, cached and re-recorded once per sweep; the live sweep draws over it
+            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                if (filled) fillStack(old, p, yMax, 0, SLOTS, lines.oldFill)
+                drawTraces(old, p, yMax, 0, SLOTS, lines.oldGlow, lines.oldLine)
+            }
+
             // completed samples of the current sweep, cached
             Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val h = card.fresh()
                 if (filled) fillStack(card, p, yMax, 0, h - 1, lines.fill)
                 drawTraces(card, p, yMax, 0, h - 1, lines.glow, lines.line)
-            }
-
-            // previous sweep, cached and re-recorded once per sweep; a per-frame clip hides it up to the head plus a fixed gap
-            Canvas(
-                Modifier.fillMaxSize()
-                    .graphicsLayer {} // own layer, so the per-frame clip does not re-record the card around it
-                    .drawWithContent {
-                        frame.longValue
-                        val edge = 4f + (card.fresh() - 2 + card.glide()) * stepX()
-                        clipRect(left = edge + ERASE_GAP * stepX()) { this@drawWithContent.drawContent() }
-                    }
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            ) {
-                val h = old.fresh()
-                if (filled) fillStack(old, p, yMax, h, SLOTS, lines.oldFill)
-                drawTraces(old, p, yMax, h, SLOTS, lines.oldGlow, lines.oldLine)
             }
 
             // head, redrawn every frame

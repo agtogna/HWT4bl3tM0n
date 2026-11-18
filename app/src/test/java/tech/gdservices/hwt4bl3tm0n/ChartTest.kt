@@ -1,6 +1,7 @@
 package tech.gdservices.hwt4bl3tm0n
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -80,6 +81,17 @@ class ChartTest {
         assertEquals("1000.0 KB/s", fmt(999.96f, " KB/s")) // the unit follows the rounded number
         assertEquals("1000.0 KB/s", fmt(1000.04f, " KB/s"))
         assertEquals("2.0 GB/s", fmt(2e6f, " KB/s"))
+    }
+
+    @Test fun oldSweepIsTheLastCardBeforeTheWrap() {
+        val a = card(100f, 1f, seq = 5L)
+        val b = card(100f, 1f, 2f, seq = SLOTS - 1L)
+        val c = card(100f, 3f, seq = SLOTS.toLong())
+        val keep = OldSweep(a)
+        assertSame(a, keep.update(a))
+        assertSame(a, keep.update(b))
+        assertSame(b, keep.update(c))
+        assertSame(b, keep.update(c))
     }
 
     @Test fun sweepChangesOnlyAtTheWrap() {

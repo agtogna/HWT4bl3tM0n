@@ -1,6 +1,8 @@
 package tech.gdservices.hwt4bl3tm0n
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** One stacked part of a metric; color is ARGB. Segments stack bottom to top; chart=false keeps it in bar/legend only, legend=false keeps it in the bar only. */
 data class Segment(val name: String, val value: Float, val color: Long, val chart: Boolean = true, val legend: Boolean = true)
@@ -25,4 +27,9 @@ data class Metric(
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */
 interface MetricSource {
     fun metrics(): Flow<List<Metric>>
+
+    /** The newest incoming data as text lines, for the data view; empty when there is none or the source has no text form. */
+    val raw: StateFlow<List<String>> get() = NO_RAW
 }
+
+private val NO_RAW = MutableStateFlow(emptyList<String>())
