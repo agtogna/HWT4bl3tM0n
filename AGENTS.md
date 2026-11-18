@@ -32,6 +32,7 @@ JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gra
 - `MainActivity.kt`: `Dashboard` grid of `MetricCard`s. Tapping the screen cycles `mode` (filled, ECG, Grafana).
 - `DashboardViewModel.kt`: turns `MetricSource` output into `Card`s holding a ring buffer (`SLOTS` samples, `INTERVAL_S` apart; `head` is the next slot to write, `t` the uptime ms of the newest sample, `seq` the count of samples written so far; `Card.sweep()` = `seq / SLOTS` changes exactly when the head wraps).
 - `MetricSource.kt`, `LocalMetricSource.kt`, `Cpu.kt`: metric collection. Tests in `app/src/test`.
+- `PrometheusMetricSource.kt`: default source, polls `METRICS_URL` (Prometheus text from `server/metrics-server.js`, a zero-dep Node server run on the PC) and computes rates from the counters.
 - `GrafanaChart.kt`: third mode, scrolling time series with axes (tap cycles filled, ECG, Grafana).
 - `Chart.kt`: filled and ECG chart composable; `filled` adds stacked areas, a dashed grid and a lighter outline tint (so the line shows against its own fill), otherwise ECG look. Glow and head dots are shared.
 

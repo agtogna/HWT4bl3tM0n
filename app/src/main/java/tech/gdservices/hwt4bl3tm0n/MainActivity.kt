@@ -72,11 +72,14 @@ private fun levelColor(p: Float?) =
 
 internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else "%.1f%s".format(v, unit)
 
+// edit to the PC's LAN IP running server/metrics-server.js
+private const val METRICS_URL = "http://192.168.1.10:9100/metrics"
+
 private enum class Mode { FILLED, ECG, GRAFANA }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
-        viewModelFactory { initializer { DashboardViewModel(LocalMetricSource(applicationContext)) } }
+        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource(METRICS_URL)) } }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -16,6 +16,16 @@ JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
 Debug APK: `app/build/outputs/apk/debug/`.
 
+## PC metrics
+
+The dashboard shows the PC's CPU, MEM, DISK and NET, read over HTTP from a small Prometheus-text server.
+
+1. On the PC: `node server/metrics-server.js` (port 9100).
+2. Open the port: `sudo firewall-cmd --add-port=9100/tcp`.
+3. Set `METRICS_URL` in `MainActivity.kt` to the PC's LAN IP, then rebuild. Tablet and PC must share the network.
+
+The SD card card is gone: the tablet's own metrics are not shown. If the server is unreachable, all cards read unavailable until it returns.
+
 ## Limits
 
-CPU metrics come from `/proc/stat`, blocked for apps on API 26+. The app targets an API 24 tablet; on newer devices plug in another `MetricSource`.
+`LocalMetricSource` reads CPU from `/proc/stat`, blocked for apps on API 26+. The app targets an API 24 tablet; on newer devices plug in another `MetricSource`.

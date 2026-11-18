@@ -14,16 +14,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 
 private const val SD_REFRESH_TICKS = 20
-private const val GREY = 0xFF3A3A44
-private const val GREEN = 0xFF4CAF50
-private const val RED = 0xFFE53935
-private const val ORANGE = 0xFFFFB300
-private const val BLUE = 0xFF42A5F5
-private const val PURPLE = 0xFF9575CD
-private const val CYAN = 0xFF26C6DA
-private const val PINK = 0xFFEC407A
-private const val YELLOW = 0xFFFFEE58
-private const val MAGENTA = 0xFFAB47BC
+internal const val GREY = 0xFF3A3A44
+internal const val GREEN = 0xFF4CAF50
+internal const val RED = 0xFFE53935
+internal const val ORANGE = 0xFFFFB300
+internal const val BLUE = 0xFF42A5F5
+internal const val PURPLE = 0xFF9575CD
+internal const val CYAN = 0xFF26C6DA
+internal const val PINK = 0xFFEC407A
+internal const val YELLOW = 0xFFFFEE58
+internal const val MAGENTA = 0xFFAB47BC
 
 /** Parses /proc/meminfo into name -> kB. */
 internal fun parseMeminfo(lines: List<String>): Map<String, Long> = lines.associate {

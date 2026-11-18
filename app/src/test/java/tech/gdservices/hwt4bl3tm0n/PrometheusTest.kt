@@ -60,4 +60,11 @@ class PrometheusTest {
     @Test fun counterResetClampsToZero() {
         assertEquals(0f, diskIo(longArrayOf(100, 100), longArrayOf(50, 50), 1f).value)
     }
+
+    @Test fun memUsesAvailableAndGuardsZeroTotal() {
+        val kb = mapOf("MemTotal" to 1000L, "MemAvailable" to 250L, "MemFree" to 100L, "Buffers" to 50L, "Cached" to 150L)
+        assertEquals(75f, promMem(kb).value!!, 0.001f)
+        assertNull(promMem(kb + ("MemTotal" to 0L)).value)
+        assertNull(promMem(emptyMap()).value)
+    }
 }

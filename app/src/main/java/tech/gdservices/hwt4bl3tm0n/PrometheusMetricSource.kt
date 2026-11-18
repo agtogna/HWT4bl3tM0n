@@ -1,6 +1,14 @@
 package tech.gdservices.hwt4bl3tm0n
 
+import android.os.SystemClock
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 
 /** Totals of the node_exporter series the dashboard uses; a group missing from the text is null (memKb: empty). */
 internal class Prom(val cpu: CpuTimes?, val memKb: Map<String, Long>, val disk: LongArray?, val net: LongArray?)
@@ -39,4 +47,51 @@ internal fun parseProm(text: String): Prom {
         disk = if (read == null && written == null) null else longArrayOf(((read ?: 0.0) / 512).toLong(), ((written ?: 0.0) / 512).toLong()),
         net = if (rx == null && tx == null) null else longArrayOf((rx ?: 0.0).toLong(), (tx ?: 0.0).toLong()),
     )
+}
+
+/** MEM from MemAvailable plus the same segments as LocalMetricSource.mem(); null when MemTotal is missing. */
+internal fun promMem(kb: Map<String, Long>): Metric {
+    val total = kb["MemTotal"]?.takeIf { it > 0 }?.toFloat()
+    val avail = kb["MemAvailable"]; val free = kb["MemFree"]
+    if (total == null || avail == null || free == null) return Metric("mem", "MEM", null)
+    val cache = (kb["Buffers"] ?: 0) + (kb["Cached"] ?: 0)
+    val sys = (kb["Slab"] ?: 0) + (kb["KernelStack"] ?: 0) + (kb["PageTables"] ?: 0)
+    val run = (total.toLong() - free - cache - sys).coerceAtLeast(0)
+    fun p(v: Long) = 100f * v / total
+    return Metric("mem", "MEM", 100f * (total - avail) / total, segments = listOf(
+        Segment("sys", p(sys), RED), Segment("run", p(run), BLUE),
+        Segment("cache", p(cache), PURPLE), Segment("free", p(free), GREY, chart = false, legend = false),
+    ))
+}
+
+private fun unreadable() = listOf(
+    Metric("cpu", "CPU", null), Metric("mem", "MEM", null),
+    Metric("disk", "DISK", null, " MB/s", null), Metric("net", "NET", null, " KB/s", null),
+)
+
+// shortcut: cleartext HTTP, no auth, fixed URL; fine on a trusted LAN, add TLS/config beyond that
+class PrometheusMetricSource(private val url: String) : MetricSource {
+
+    private fun fetch(): Prom? = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 1000; c.readTimeout = 1000
+        try {
+            if (c.responseCode != 200) null else parseProm(c.inputStream.bufferedReader().use { it.readText() })
+        } finally { c.disconnect() }
+    } catch (e: Exception) { null }
+
+    override fun metrics(): Flow<List<Metric>> = flow {
+        var prev: Prom? = null
+        var prevT = 0L
+        while (true) {
+            delay((INTERVAL_S * 1000).toLong())
+            val cur = fetch()
+            val now = SystemClock.elapsedRealtime()
+            if (cur == null) { prev = null; emit(unreadable()); continue }
+            val p = prev
+            val secs = (now - prevT) / 1000f
+            emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs)))
+            prev = cur; prevT = now
+        }
+    }.flowOn(Dispatchers.IO)
 }
