@@ -54,12 +54,13 @@ internal fun niceMax(v: Float): Float {
     return p * if (m <= 1f) 1f else if (m <= 2f) 2f else if (m <= 5f) 5f else 10f
 }
 
-/** Axis maximum: the metric's fixed max, else the peak of the buffer rounded up to a nice value. */
+/** Axis maximum: the metric's fixed max, else the peak of the buffer rounded up to a nice value, at least axisStart and never below an earlier value (yHi): the axis only grows. */
 internal fun Card.yMax(): Float {
-    metric.max?.let { return it }
+    val start = metric.axisStart
+    if (start == null) metric.max?.let { return it }
     var peak = 0f
     for (s in slots) if (s != null && s.cum.isNotEmpty()) for (v in s.cum) peak = maxOf(peak, v)
-    return niceMax(peak * 1.05f)
+    return maxOf(yHi, if (start == null || peak > start) niceMax(peak * 1.05f) else start) // niceMax steps are coarse: under the start it must not jump
 }
 
 internal fun Card.yTicks(yMax: Float) =

@@ -8,6 +8,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,11 +74,14 @@ private fun levelColor(p: Float?) =
 
 internal fun fmt(v: Float, unit: String) = if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
 
+/** y-axis tick label: whole numbers only. */
+internal fun fmtAxis(v: Float, unit: String) = if (unit == "%") fmt(v, unit) else "%.0f%s".format(v, unit)
+
 private enum class Mode { FILLED, ECG, GRAFANA }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
-        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource()) } }
+        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource(), CardStore(File(filesDir, "cards.bin"))) } }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

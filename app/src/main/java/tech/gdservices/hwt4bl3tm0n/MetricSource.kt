@@ -7,7 +7,7 @@ data class Segment(val name: String, val value: Float, val color: Long, val char
 
 /**
  * value is the big number in [unit], null when it cannot be read right now.
- * max is the fixed axis maximum (100 for %), null = auto-scale. off marks a null value as "no source, gave up" (shown "off" instead of "n/a").
+ * max is the fixed axis maximum (100 for %), null = auto-scale; axisStart = the axis starts at this maximum and scales up (never down) past it, whatever max says. off marks a null value as "no source, gave up" (shown "off" instead of "n/a").
  */
 data class Metric(
     val id: String,
@@ -19,6 +19,7 @@ data class Metric(
     val off: Boolean = false,
     val bar: Boolean = max != null, // stacked share bar; only meaningful when the segments sum to max
     val stacked: Boolean = true, // false: every chart segment is its own line from zero, not stacked on the previous
+    val axisStart: Float? = null,
 )
 
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */

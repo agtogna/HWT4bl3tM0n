@@ -5,10 +5,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChartTest {
-    private fun card(max: Float?, vararg peaks: Float, seq: Long = 0L): Card {
+    private fun card(max: Float?, vararg peaks: Float, seq: Long = 0L, axisStart: Float? = null): Card {
         val slots = arrayOfNulls<Sample>(SLOTS)
         peaks.forEachIndexed { i, v -> slots[i] = Sample(floatArrayOf(v / 2, v)) }
-        return Card(Metric("m", "m", 0f, max = max), emptyList(), slots, peaks.size, 0L, seq)
+        return Card(Metric("m", "m", 0f, max = max, axisStart = axisStart), emptyList(), slots, peaks.size, 0L, seq)
     }
 
     @Test fun niceMaxSteps() {
@@ -22,6 +22,28 @@ class ChartTest {
     @Test fun fixedMaxIgnoresData() = assertEquals(100f, card(100f, 3f, 900f).yMax(), 0f)
 
     @Test fun autoMaxUsesPeakWithHeadroom() = assertEquals(5f, card(null, 1f, 4f, 2f).yMax(), 0f)
+
+    @Test fun axisStartIsTheFloorAndTheAxisGrowsPastIt() {
+        assertEquals(100f, card(100f, 3f, 40f, axisStart = 100f).yMax(), 0f)
+        assertEquals(200f, card(100f, 3f, 120f, axisStart = 100f).yMax(), 0f)
+        assertEquals(1500f, card(null, 3f, 1400f, axisStart = 1500f).yMax(), 0f)
+        assertEquals(2000f, card(null, 3f, 1700f, axisStart = 1500f).yMax(), 0f)
+    }
+
+    @Test fun axisNeverShrinksOncePeakScrollsOut() {
+        fun m(v: Float) = Metric("m", "m", v, max = null, segments = listOf(Segment("a", v, 0L)))
+        var cards = nextCards(emptyList(), listOf(m(300f)), 0L)
+        assertEquals(500f, cards[0].yMax(), 0f)
+        repeat(SLOTS) { cards = nextCards(cards, listOf(m(1f)), 0L) } // the 300 is overwritten by now
+        assertEquals(500f, cards[0].yMax(), 0f)
+    }
+
+    @Test fun axisLabelsHaveNoDecimals() {
+        assertEquals("50 C", fmtAxis(50f, " C"))
+        assertEquals("12 MB/s", fmtAxis(12f, " MB/s"))
+        assertEquals("1450 RPM", fmtAxis(1450f, " RPM"))
+        assertEquals("50%", fmtAxis(50f, "%"))
+    }
 
     @Test fun sweepChangesOnlyAtTheWrap() {
         assertEquals(0L, card(100f, seq = 0L).sweep())

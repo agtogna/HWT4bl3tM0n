@@ -132,7 +132,7 @@ private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeas
     for (t in card.yTicks(yMax)) {
         val gy = y(t)
         drawLine(Grid, Offset(left, gy), Offset(right, gy))
-        val r = measurer.measure(fmt(t, card.metric.unit), style)
+        val r = measurer.measure(fmtAxis(t, card.metric.unit), style)
         drawText(r, topLeft = Offset(left - 4f * d - r.size.width, gy - r.size.height / 2f))
     }
     val secs = (WINDOW_MS / 1000).toInt()

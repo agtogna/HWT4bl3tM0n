@@ -133,14 +133,14 @@ private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 internal fun promTemps(t: Map<String, Float>): Metric {
     val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { it in chips.split('|') }.values.maxOrNull()?.let { name to it } }
     val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
-    return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
+    return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, axisStart = 100f, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
 }
 
 /** FAN: the big number is the fastest fan; every fan is its own unstacked line, the first 3 by key are listed. Null when no fan. */
 internal fun promFans(f: Map<String, Float>): Metric {
     val fans = f.toSortedMap().entries
     val top = f.values.maxOrNull() ?: return Metric("fan", "FAN", null, " RPM", null)
-    return Metric("fan", "FAN", top, " RPM", null, stacked = false, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], legend = i < 3) })
+    return Metric("fan", "FAN", top, " RPM", null, stacked = false, axisStart = 1500f, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], legend = i < 3) })
 }
 
 private fun unreadable(off: Boolean = false) = listOf(

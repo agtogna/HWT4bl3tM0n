@@ -3,9 +3,12 @@ package tech.gdservices.hwt4bl3tm0n
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.stateIn
 
 const val INTERVAL_S = 0.5
@@ -18,8 +21,9 @@ class Sample(val cum: FloatArray)
 /**
  * slots is a ring buffer of SLOTS samples (null = unreadable); head is the next slot to write, t the uptime ms the newest sample arrived.
  * segs keeps the last known segments so an unreadable sample still draws. seq counts the samples written so far (0 for the first).
+ * yHi is the largest axis maximum seen so far, so a scale that grew stays after the peak scrolls out of the buffer.
  */
-class Card(val metric: Metric, val segs: List<Segment>, val slots: Array<Sample?>, val head: Int, val t: Long, val seq: Long)
+class Card(val metric: Metric, val segs: List<Segment>, val slots: Array<Sample?>, val head: Int, val t: Long, val seq: Long, val yHi: Float = 0f)
 
 /** Next card list: each metric writes its sample into its ring slot at the head, then the head advances. */
 internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card> = list.map { m ->
@@ -31,11 +35,17 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
         var run = 0f
         Sample(m.segments.filter { it.chart }.map { if (m.stacked) { run += it.value; run } else it.value }.toFloatArray())
     }
-    Card(m, segs, slots, (head + 1) % SLOTS, t, (old?.seq ?: -1L) + 1)
+    val c = Card(m, segs, slots, (head + 1) % SLOTS, t, (old?.seq ?: -1L) + 1, old?.yHi ?: 0f)
+    Card(m, segs, slots, c.head, t, c.seq, c.yMax())
 }
 
-class DashboardViewModel(source: MetricSource) : ViewModel() {
-    val cards: StateFlow<List<Card>> = source.metrics()
-        .scan(emptyList<Card>()) { acc, list -> nextCards(acc, list, SystemClock.uptimeMillis()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+class DashboardViewModel(source: MetricSource, private val store: CardStore? = null) : ViewModel() {
+    // not scan(seed): that would emit the seed itself, with placeholder metrics, before the first live sample
+    val cards: StateFlow<List<Card>> = flow {
+        var acc = store?.load().orEmpty()
+        source.metrics().collect { list -> acc = nextCards(acc, list, SystemClock.uptimeMillis()); emit(acc) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // a kill gives no callback, so save every few seconds
+    init { store?.let { s -> viewModelScope.launch(Dispatchers.IO) { while (true) { delay(5000); s.save(cards.value) } } } }
 }
