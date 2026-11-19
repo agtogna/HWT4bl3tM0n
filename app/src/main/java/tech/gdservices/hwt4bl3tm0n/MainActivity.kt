@@ -65,6 +65,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
@@ -313,8 +314,9 @@ private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boole
                 shown.drop(n.length).trim().takeIf { it.isNotEmpty() }?.let { Text(it, fontSize = 22.sp, fontFamily = Pixel, color = color) }
             } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Name(m, if (compact) 24.sp else 32.sp)
-                Spacer(Modifier.weight(1f))
-                Text(shown, fontSize = if (compact) 44.sp else 80.sp, fontFamily = Pixel, color = color)
+                val n = shown.takeWhile { it.isDigit() || it == '.' || it == '-' }.ifEmpty { shown }
+                Text(n, Modifier.weight(1f), fontSize = if (compact) 44.sp else 80.sp, fontFamily = Pixel, color = color, textAlign = TextAlign.Center)
+                Text(shown.drop(n.length).trim(), fontSize = if (compact) 22.sp else 40.sp, fontFamily = Pixel, color = color)
             }
             if (m.bar) Row(Modifier.fillMaxWidth().height(10.dp)) {
                 m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
