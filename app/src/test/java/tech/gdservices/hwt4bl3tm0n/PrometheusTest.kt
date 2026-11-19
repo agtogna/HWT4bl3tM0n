@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 
 class PrometheusTest {
     private val sample = """
@@ -209,5 +212,21 @@ class RawColorTest {
     @Test fun rejectedOrUnknownLinesHaveNoColor() {
         assertNull(rawColor("node_hwmon_temp_celsius{chip=\"nvme\"} NaN", emptyList()))
         assertNull(rawColor("something_else 1", emptyList()))
+    }
+
+    // real time (about 3 s): the loop's delays run on Dispatchers.IO, so virtual time would not reach them
+    @Test fun aDropEmitsOneUnreadableSamplePerIntervalThenRecovers() = runBlocking {
+        var calls = 0
+        val body = "node_hwmon_temp_celsius{chip=\"coretemp\",sensor=\"temp1\",label=\"Package id 0\"} 45\n"
+        val src = PrometheusMetricSource("http://pc/metrics", now = { System.nanoTime() / 1_000_000 }, get = { _, _ -> if (calls++ == 0) null else body })
+        val t0 = System.nanoTime()
+        val out = src.metrics().take(3).toList()
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        // poll fails at 1 s, backoff 2 s with one unreadable sample at 2 s, poll answers at 3 s
+        assertTrue(out[0].all { it.value == null } && out[1].all { it.value == null })
+        assertEquals(45f, out[2].first { it.id == "temp" }.value!!, 0f)
+        assertTrue("took $ms ms", ms in 2900..4500)
+        assertEquals(2, calls)
+        assertTrue(src.raw.value.isNotEmpty())
     }
 }

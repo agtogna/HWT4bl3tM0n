@@ -179,7 +179,7 @@ private fun Dashboard(vm: DashboardViewModel) {
     var target by remember(orderKey) { mutableIntStateOf(-1) } // slot under the dragged card, -1 = none
     var offset by remember { mutableStateOf(Offset.Zero) } // read only in the dragged card's graphicsLayer
     val dragEnd = remember { LongArray(1) } // uptime ms of the last drag end
-    // here, not in MetricCard or Chart: the cards are not composed in Grafana and data mode, and the old sweep must keep tracking through them
+    // here, not in Chart: Chart is not composed in Grafana, slices and data mode, and the old sweep must keep tracking through them
     val sweeps = remember { HashMap<String, OldSweep>() }
     val olds = shown.associate { it.metric.id to sweeps.getOrPut(it.metric.id) { OldSweep(it) }.update(it) }
     val outline = MaterialTheme.colorScheme.primary

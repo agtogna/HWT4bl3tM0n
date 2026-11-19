@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon } = require('./metrics-server');
+const { cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render } = require('./metrics-server');
 
 test('cpuLines uses aggregate line only, jiffies/100', () => {
   const out = cpuLines('cpu  100 10 50 1000 5 2 3 0 0 0\ncpu0 999 999 999 999 999 999 999 999 0 0\n');
@@ -42,9 +42,11 @@ test('netLines skips lo, handles glued colon', () => {
     ' face |bytes packets errs drop fifo frame compressed multicast|bytes packets',
     '    lo: 500 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0',
     '  eth0:123 1 0 0 0 0 0 0 456 1 0 0 0 0 0 0',
+    '   wg0: 99 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0',
   ].join('\n');
-  const out = netLines(t).join('\n');
+  const out = netLines(t, (dev) => dev !== 'wg0').join('\n');
   assert.ok(!out.includes('device="lo"'));
+  assert.ok(!out.includes('device="wg0"'), 'a virtual device would count its bytes twice');
   assert.ok(out.includes('node_network_receive_bytes_total{device="eth0"} 123'));
   assert.ok(out.includes('node_network_transmit_bytes_total{device="eth0"} 456'));
 });
@@ -90,4 +92,8 @@ test('readHwmon reads temps in C and skips unreadable chips', () => {
 test('label values cannot break the exposition line', () => {
   const out = fanLines([{ chip: 'c', sensor: 'fan1', label: 'a"b\\c}\nd', value: 1 }]).join('\n');
   assert.ok(out.includes('label="a\\"b\\\\c) d"'));
+});
+
+test('render names the host', () => {
+  assert.match(render(), /^node_uname_info\{nodename="[^"\n}]*"\} 1$/m);
 });

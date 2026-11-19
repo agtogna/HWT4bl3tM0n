@@ -39,13 +39,16 @@ function diskLines(text) {
   return ['# TYPE node_disk_read_bytes_total counter', ...rd, '# TYPE node_disk_written_bytes_total counter', ...wr];
 }
 
-function netLines(text) {
+// Virtual devices (VPN tunnels, bridges, veth) carry the same bytes as the NIC under them, so only devices backed by hardware count.
+const physicalNic = (dev) => fs.existsSync(`/sys/class/net/${dev}/device`);
+
+function netLines(text, isPhysical = physicalNic) {
   const rx = [], tx = [];
   for (const l of text.split('\n')) {
     const i = l.indexOf(':');
     if (i < 0) continue;
     const dev = l.slice(0, i).trim();
-    if (dev === 'lo') continue;
+    if (dev === 'lo' || !isPhysical(dev)) continue;
     const f = l.slice(i + 1).trim().split(/\s+/);
     rx.push(`node_network_receive_bytes_total{device="${dev}"} ${f[0]}`);
     tx.push(`node_network_transmit_bytes_total{device="${dev}"} ${f[8]}`);
@@ -103,7 +106,7 @@ function hwmon() {
 }
 
 const spikes = [{ until: 0, rpm: 0 }, { until: 0, rpm: 0 }]; // FAKE_FANS only
-function spike(i) { // ~3% chance per request (about every 17 s per fan at the app's 0.5 s poll) to start a 1-5 s spike
+function spike(i) { // ~3% chance per request (about every 33 s per fan at the app's 1 s poll) to start a 1-5 s spike
   const s = spikes[i], now = Date.now();
   if (now >= s.until && Math.random() < 0.03) { s.until = now + 1000 + Math.random() * 4000; s.rpm = 100 + Math.random() * 2200; }
   return now < s.until ? Math.round(s.rpm) : null;
@@ -111,7 +114,8 @@ function spike(i) { // ~3% chance per request (about every 17 s per fan at the a
 
 function render() {
   const blocks = [['/proc/stat', cpuLines], ['/proc/meminfo', memLines], ['/proc/diskstats', diskLines], ['/proc/net/dev', netLines]];
-  const out = [];
+  // which machine this is, shown as a raw line in the app's data view (node_exporter's own name for it)
+  const out = ['# TYPE node_uname_info gauge', `node_uname_info{nodename="${esc(os.hostname())}"} 1`];
   for (const [path, fn] of blocks) {
     try { out.push(...fn(fs.readFileSync(path, 'utf8'))); } catch { /* skip block, keep serving the rest */ }
   }

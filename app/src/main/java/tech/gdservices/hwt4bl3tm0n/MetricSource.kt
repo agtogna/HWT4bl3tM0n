@@ -33,3 +33,40 @@ interface MetricSource {
 }
 
 private val NO_RAW = MutableStateFlow(emptyList<String>())
+
+internal const val GREY = 0xFF3A3A44
+internal const val GREEN = 0xFF4CAF50
+internal const val RED = 0xFFE53935
+internal const val ORANGE = 0xFFFFB300
+internal const val BLUE = 0xFF42A5F5
+internal const val PURPLE = 0xFF9575CD
+internal const val CYAN = 0xFF26C6DA
+internal const val PINK = 0xFFEC407A
+internal const val YELLOW = 0xFFFFEE58
+internal const val MAGENTA = 0xFFAB47BC
+
+// rates from two cumulative readings; shared by every source that reads counters
+internal fun cpu(prev: CpuTimes?, cur: CpuTimes?): Metric {
+    val s = (if (prev != null && cur != null) cpuSplit(prev, cur) else null)
+        ?: return Metric("cpu", "CPU", null)
+    return Metric("cpu", "CPU", 100f - s[3], segments = listOf(
+        Segment("sys", s[1], RED), Segment("usr", s[0], GREEN),
+        Segment("iow", s[2], ORANGE), Segment("idle", s[3], GREY, chart = false, legend = false),
+    ))
+}
+
+internal fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
+    if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null)
+    fun mbs(c: Long, p: Long) = ((c - p) * 512f / 1e6f / secs).coerceAtLeast(0f)
+    val r = mbs(cur[0], prev[0])
+    val w = mbs(cur[1], prev[1])
+    return Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
+}
+
+internal fun net(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
+    if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null)
+    fun kbs(c: Long, p: Long) = ((c - p) / 1000f / secs).coerceAtLeast(0f)
+    val d = kbs(cur[0], prev[0])
+    val u = kbs(cur[1], prev[1])
+    return Metric("net", "NET", d + u, " KB/s", null, listOf(Segment("down", d, YELLOW), Segment("up", u, MAGENTA)))
+}

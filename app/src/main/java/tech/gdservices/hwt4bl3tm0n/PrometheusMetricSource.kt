@@ -30,6 +30,7 @@ private const val PORT = 9100
 private const val SCAN_CONCURRENCY = 64
 private const val MAX_BACKOFF_MS = 30_000L
 private const val SCAN_GIVE_UP_MS = 60_000L
+private const val STALE_FAILS = 3 // failed polls (about 7 s with backoff) before a remembered address that has not answered since the flow started is scanned for again
 private const val MAX_RAW_LINE = 200 // chars; a junk host must not make the data view lay out one huge line every second
 private const val MAX_RAW_LINES = 60 // the data view shows the body as is; real output is about 35 lines
 private const val MAX_BODY_CHARS = 1 shl 16 // real output is a few KB; 64 scan probes at once must not be able to fill the heap
@@ -150,7 +151,7 @@ internal fun readCapped(r: Reader, maxChars: Int): String? {
     return null
 }
 
-/** MEM from MemAvailable plus the same segments as LocalMetricSource.mem(); null when MemTotal is missing. */
+/** MEM from MemAvailable, split into sys, run, cache and free; null when MemTotal, MemAvailable or MemFree is missing. */
 internal fun promMem(kb: Map<String, Long>): Metric {
     val total = kb["MemTotal"]?.takeIf { it > 0 }?.toFloat()
     val avail = kb["MemAvailable"]; val free = kb["MemFree"]
@@ -208,59 +209,72 @@ private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfa
     .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
     .mapNotNull { it.hostAddress }.toList()
 
+/** Body of a 200 from [target], null on any failure, other status or a body over MAX_BODY_CHARS. [reuse] puts the socket back in the keep-alive pool after a fully read 200. */
+private fun httpGet(target: String, reuse: Boolean): String? = try {
+    val c = URL(target).openConnection() as HttpURLConnection
+    c.connectTimeout = 1000; c.readTimeout = 1000
+    c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
+    val abort = watchdog.schedule({ c.disconnect() }, FETCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
+    var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
+    try {
+        if (c.responseCode != 200) null
+        else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.also { pooled = reuse }
+    } finally { abort.cancel(false); if (!pooled) c.disconnect() }
+} catch (e: Exception) { null }
+
 // shortcut: cleartext HTTP, no auth; fine on a trusted LAN, add TLS/config beyond that
 /**
- * Polls [url], or when null finds the server once at start by scanning the local /24s for :9100/metrics (SCAN_CONCURRENCY at a time; retried only until one is found,
+ * Polls [url], or when null finds the server by scanning the local /24s for :9100/metrics (SCAN_CONCURRENCY at a time; retried only until one is found,
  * and given up after SCAN_GIVE_UP_MS, when the cards show "off" and the flow ends; "off" can land up to FETCH_DEADLINE_MS late, the blocking probes cannot be interrupted).
- * The flow restarts, and so scans again, whenever the ViewModel's stateIn resubscribes (app backgrounded for more than 5 s).
+ * The address found is kept on this instance, so a restarted flow (the activity stopped and resumed, e.g. screen off and on) polls it at once instead of scanning again;
+ * if it fails STALE_FAILS polls in a row before answering once in that flow (the PC may have a new DHCP lease), it is dropped and the flow scans again. A pinned [url] is never dropped.
  * After a drop it keeps polling the same address, backing off from INTERVAL_S doubling up to MAX_BACKOFF_MS until it answers again;
  * it still emits an unreadable sample every INTERVAL_S meanwhile, because the charts assume one slot per INTERVAL_S.
+ * [now] (uptime ms) and [get] (see httpGet) are parameters only so tests can run the loop without Android or a network.
  */
-class PrometheusMetricSource(private val url: String? = null) : MetricSource {
+class PrometheusMetricSource(
+    url: String? = null,
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+    private val get: (String, Boolean) -> String? = ::httpGet,
+) : MetricSource {
 
     private val _raw = MutableStateFlow(emptyList<String>())
     override val raw: StateFlow<List<String>> = _raw
+    private val pinned = url
+    @Volatile private var found = url
 
-    private fun fetch(target: String, reuse: Boolean = false, onBody: ((String) -> Unit)? = null): Prom? = try {
-        val c = URL(target).openConnection() as HttpURLConnection
-        c.connectTimeout = 1000; c.readTimeout = 1000
-        c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
-        val abort = watchdog.schedule({ c.disconnect() }, FETCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
-        var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
-        try {
-            if (c.responseCode != 200) null
-            else c.inputStream.bufferedReader().use { r -> readCapped(r, MAX_BODY_CHARS) }?.also { pooled = reuse; onBody?.invoke(it) }?.let(::parseProm)
-        } finally { abort.cancel(false); if (!pooled) c.disconnect() }
-    } catch (e: Exception) { null }
+    private fun fetch(target: String, reuse: Boolean = false, onBody: ((String) -> Unit)? = null): Prom? =
+        get(target, reuse)?.also { onBody?.invoke(it) }?.let(::parseProm)
 
     /** First host answering with node_cpu_seconds_total. The probes run in a detached scope: blocking ones still in flight after a winner finish alone (watchdog-bounded) instead of delaying the return. */
     private suspend fun scan(): String? {
-        val found = CompletableDeferred<String?>()
+        val hit = CompletableDeferred<String?>()
         val sem = Semaphore(SCAN_CONCURRENCY)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val jobs = runCatching { scanTargets(ownSiteLocalIps()) }.getOrDefault(emptyList()).map { ip ->
                 scope.launch { sem.withPermit {
                     val u = "http://$ip:$PORT/metrics"
-                    if (!found.isCompleted && fetch(u)?.cpu != null) found.complete(u)
+                    if (!hit.isCompleted && fetch(u)?.cpu != null) hit.complete(u)
                 } }
             }
-            scope.launch { jobs.joinAll(); found.complete(null) }
-            return found.await()
+            scope.launch { jobs.joinAll(); hit.complete(null) }
+            return hit.await()
         } finally { scope.cancel() }
     }
 
     override fun metrics(): Flow<List<Metric>> = flow {
-        var base = url
+        var base = found
         var prev: Prom? = null
         var prevT = 0L
         var fails = 0 // consecutive failed scans or polls
+        var answered = false // a poll succeeded in this flow
         var fetchMs = 0L // last poll's duration, taken off the wait so samples land every INTERVAL_S, not INTERVAL_S + fetch (the head glide would stall)
-        val deadline = SystemClock.elapsedRealtime() + SCAN_GIVE_UP_MS
+        val deadline = now() + SCAN_GIVE_UP_MS
         while (true) {
             var wait = backoffMs(fails)
             if (fails == 0) wait = (wait - fetchMs).coerceAtLeast(0)
-            if (base == null) wait = wait.coerceAtMost(deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+            if (base == null) wait = wait.coerceAtMost(deadline - now()).coerceAtLeast(0)
             var left = wait
             while (left > 0) {
                 val step = minOf(left, (INTERVAL_S * 1000).toLong())
@@ -269,22 +283,27 @@ class PrometheusMetricSource(private val url: String? = null) : MetricSource {
             }
             if (base == null) {
                 emit(unreadable())
-                val left = deadline - SystemClock.elapsedRealtime()
+                val left = deadline - now()
                 base = if (left > 0) withTimeoutOrNull(left) { scan() } else null
-                if (base == null && SystemClock.elapsedRealtime() >= deadline) { emit(unreadable(off = true)); return@flow }
+                found = base
+                if (base == null && now() >= deadline) { emit(unreadable(off = true)); return@flow }
                 fails = if (base == null) fails + 1 else 0
                 continue
             }
-            val t0 = SystemClock.elapsedRealtime()
+            val t0 = now()
             val cur = fetch(base, reuse = true) { body -> _raw.value = body.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.take(MAX_RAW_LINES).map { it.take(MAX_RAW_LINE) }.toList() }
-            val now = SystemClock.elapsedRealtime()
-            fetchMs = now - t0
-            if (cur == null) { prev = null; fails++; _raw.value = emptyList(); emit(unreadable()); continue }
-            fails = 0
+            val t = now()
+            fetchMs = t - t0
+            if (cur == null) {
+                prev = null; fails++; _raw.value = emptyList(); emit(unreadable())
+                if (!answered && base != pinned && fails >= STALE_FAILS) { base = null; found = null; fails = 0 }
+                continue
+            }
+            answered = true; fails = 0
             val p = prev
-            val secs = (now - prevT) / 1000f
+            val secs = (t - prevT) / 1000f
             emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
-            prev = cur; prevT = now
+            prev = cur; prevT = t
         }
     }.flowOn(Dispatchers.IO)
 }
