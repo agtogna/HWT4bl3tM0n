@@ -112,8 +112,8 @@ private fun DrawScope.drawSeries(card: Card, s: Series, yMax: Float) {
     }
 }
 
-/** Newest segment gliding in at the right edge: its full path (from width - step to width) is cached per sample, shifted left by the glide and clipped at the edge. */
-private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float, f: Float) {
+/** Builds the newest segment's paths (from width - step to width) once per sample and draws their fills; the layer around it is re-recorded once per sample and only translated per frame. Scope = the plot rect. */
+private fun DrawScope.drawHeadFill(card: Card, s: Series, yMax: Float) {
     val d = s.d
     val bottom = baseline(d)
     val w = size.width
@@ -126,10 +126,15 @@ private fun DrawScope.drawHead(card: Card, s: Series, yMax: Float, f: Float) {
         s.head.fill[j].moveTo(w - step, bottom); s.head.fill[j].lineTo(w - step, plotY(prev, yMax, d)); s.head.fill[j].lineTo(w, plotY(cur, yMax, d)); s.head.fill[j].lineTo(w, bottom); s.head.fill[j].close()
         s.head.line[j].moveTo(w - step, plotY(prev, yMax, d)); s.head.line[j].lineTo(w, plotY(cur, yMax, d))
     }
-    clipRect(right = w) {
+    for (j in s.count - 1 downTo 0) drawPath(s.head.fill[j], s.fill(j, size.height))
+}
+
+/** Newest segment's glowing lines gliding in at the right edge, from the paths [drawHeadFill] built: shifted left by the glide and clipped at the edge. */
+private fun DrawScope.drawHead(s: Series, f: Float) {
+    val step = size.width / STEPS
+    clipRect(right = size.width) {
         translate(left = (1f - f) * step) {
             for (j in s.count - 1 downTo 0) {
-                drawPath(s.head.fill[j], s.fill(j, size.height))
                 drawPath(s.head.line[j], s.glows[j], style = s.glow)
                 drawPath(s.head.line[j], s.colors[j], style = s.line)
             }
@@ -199,7 +204,7 @@ fun GrafanaChart(card: Card, modifier: Modifier, labels: Boolean = true) {
     val bottom = if (labels) BOTTOM else RIGHT
 
     Box(modifier) {
-        Canvas(Modifier.fillMaxSize()) { axes(card, yMax, d, measurer, style, labels) }
+        Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) { axes(card, yMax, d, measurer, style, labels) } // cached: re-recorded once per sample, not per frame
         Box(Modifier.fillMaxSize().padding(left, TOP, RIGHT, bottom).clipToBounds()) {
             Canvas(
                 Modifier.fillMaxSize().graphicsLayer {
@@ -208,13 +213,21 @@ fun GrafanaChart(card: Card, modifier: Modifier, labels: Boolean = true) {
                     translationX = -card.glide() * size.width / STEPS
                 }
             ) { drawSeries(card, s, yMax) }
+            // newest segment's fills: gradient-shaded paths are too dear to draw every frame, so they sit in a cached layer that only slides in
+            Canvas(
+                Modifier.fillMaxSize().graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    frame.longValue
+                    translationX = (1f - card.glide()) * size.width / STEPS
+                }
+            ) { drawHeadFill(card, s, yMax) }
         }
         // outside the clipped box so the tip dots show whole; head and dots share one glide
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer {}) { // own layer, so the frame tick does not re-record the axes and cards around it
             frame.longValue
             val f = card.glide()
             inset(left.toPx(), TOP.toPx(), RIGHT.toPx(), bottom.toPx()) {
-                drawHead(card, s, yMax, f)
+                drawHead(s, f)
                 drawDots(card, s, yMax, f)
             }
         }

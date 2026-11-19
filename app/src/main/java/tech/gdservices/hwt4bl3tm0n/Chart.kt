@@ -39,15 +39,13 @@ private const val GRID_COLS = 6
 private const val PAPER_COLS = 12
 private const val PAPER_ROWS = 4
 
-private const val FRAME_NS = 30_000_000L // ~30 fps: ticks closer than this are skipped, so on a 60 Hz display every second vsync redraws
-
-/** Frame time shared by all charts, ticking at most every [FRAME_NS]; provide it once with [rememberFrameTicker] so there is a single vsync loop. */
+/** Frame time shared by all charts, ticking every vsync (a 30 fps throttle made the API 24 tablet's CPU/GPU clock down and janked 65% of frames); provide it once with [rememberFrameTicker] so there is a single vsync loop. */
 val LocalFrame = staticCompositionLocalOf<MutableLongState> { error("no frame ticker provided") }
 
 @Composable
 fun rememberFrameTicker(): MutableLongState {
     val frame = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { if (it - frame.longValue >= FRAME_NS) frame.longValue = it } }
+    LaunchedEffect(Unit) { while (true) withFrameNanos { frame.longValue = it } }
     return frame
 }
 
