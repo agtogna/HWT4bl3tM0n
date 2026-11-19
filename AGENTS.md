@@ -12,6 +12,8 @@ Before the first build in a session, check that `JAVA_HOME` points to a real JDK
 JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
+`:app:assembleRelease` builds a minified (R8) APK signed with the debug key, for local installs only; install it with `adb install -r app/build/outputs/apk/release/app-release.apk`.
+
 ## Manual test (PC server + tablet)
 
 Tablet (SM-T819, API 24) on USB (`adb devices` lists it) and on the same Wi-Fi as this PC. Use two visible terminal tabs:
