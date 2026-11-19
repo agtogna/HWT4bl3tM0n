@@ -150,9 +150,9 @@ private fun DrawScope.drawDots(card: Card, s: Series, yMax: Float, f: Float) {
 }
 
 /** Screen y of value v on the shared plot rect (TOP, BOTTOM, INSET); the filled/ECG chart pads its box to land on the same rect. */
-private fun DrawScope.tickY(v: Float, yMax: Float, d: Float): Float {
+private fun DrawScope.tickY(v: Float, yMax: Float, d: Float, bottomPad: Float = BOTTOM.toPx()): Float {
     val top = TOP.toPx()
-    val bottom = size.height - BOTTOM.toPx()
+    val bottom = size.height - bottomPad
     val ins = INSET * d
     return bottom - ins - (bottom - top - 2 * ins) * (v / yMax).coerceIn(0f, 1f)
 }
@@ -165,11 +165,13 @@ internal fun DrawScope.yLabels(card: Card, yMax: Float, d: Float, measurer: Text
     }
 }
 
-private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeasurer, style: TextStyle) {
-    val left = LEFT.toPx()
+private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeasurer, style: TextStyle, labels: Boolean) {
+    val left = (if (labels) LEFT else RIGHT).toPx()
     val right = size.width - RIGHT.toPx()
-    val bottom = size.height - BOTTOM.toPx()
-    for (t in card.yTicks(yMax)) drawLine(Grid, Offset(left, tickY(t, yMax, d)), Offset(right, tickY(t, yMax, d)))
+    val bp = (if (labels) BOTTOM else RIGHT).toPx()
+    val bottom = size.height - bp
+    for (t in card.yTicks(yMax)) drawLine(Grid, Offset(left, tickY(t, yMax, d, bp)), Offset(right, tickY(t, yMax, d, bp)))
+    if (!labels) return
     yLabels(card, yMax, d, measurer, style)
     val secs = (WINDOW_MS / 1000).toInt()
     for ((k, text) in listOf(0f to "-${secs}s", .5f to "-${secs / 2}s", 1f to "now")) {
@@ -185,7 +187,7 @@ private fun DrawScope.axes(card: Card, yMax: Float, d: Float, measurer: TextMeas
  * Completed samples live in a cached layer re-recorded once per sample and translated per frame; only the newest segment is redrawn.
  */
 @Composable
-fun GrafanaChart(card: Card, modifier: Modifier) {
+fun GrafanaChart(card: Card, modifier: Modifier, labels: Boolean = true) {
     val frame = LocalFrame.current
     val d = LocalDensity.current.density
     val bg = MaterialTheme.colorScheme.background
@@ -193,10 +195,12 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
     val yMax = remember(card) { card.yMax() }
     val measurer = rememberTextMeasurer()
     val style = remember { axisStyle() }
+    val left = if (labels) LEFT else RIGHT // without axis labels the plot only keeps the small margin
+    val bottom = if (labels) BOTTOM else RIGHT
 
     Box(modifier) {
-        Canvas(Modifier.fillMaxSize()) { axes(card, yMax, d, measurer, style) }
-        Box(Modifier.fillMaxSize().padding(LEFT, TOP, RIGHT, BOTTOM).clipToBounds()) {
+        Canvas(Modifier.fillMaxSize()) { axes(card, yMax, d, measurer, style, labels) }
+        Box(Modifier.fillMaxSize().padding(left, TOP, RIGHT, bottom).clipToBounds()) {
             Canvas(
                 Modifier.fillMaxSize().graphicsLayer {
                     compositingStrategy = CompositingStrategy.Offscreen
@@ -209,7 +213,7 @@ fun GrafanaChart(card: Card, modifier: Modifier) {
         Canvas(Modifier.fillMaxSize()) {
             frame.longValue
             val f = card.glide()
-            inset(LEFT.toPx(), TOP.toPx(), RIGHT.toPx(), BOTTOM.toPx()) {
+            inset(left.toPx(), TOP.toPx(), RIGHT.toPx(), bottom.toPx()) {
                 drawHead(card, s, yMax, f)
                 drawDots(card, s, yMax, f)
             }

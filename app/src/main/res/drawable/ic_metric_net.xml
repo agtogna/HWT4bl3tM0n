@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pixelarticons "sort-vertical" (MIT, see NOTICE) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M16,4H18V20H16ZM14,14H16V18H14ZM12,14H14V16H12ZM18,14H20V18H18ZM20,14H22V16H20ZM6,20H8V4H6ZM4,10H6V6H4ZM2,10H4V8H2ZM8,10H10V6H8ZM10,10H12V8H10Z"/>
+</vector>

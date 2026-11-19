@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pixelarticons "thermometer" (MIT, see NOTICE) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M9,2H15V4H9ZM9,20H15V22H9ZM11,16H13V18H11ZM7,4H9V20H7ZM15,4H17V20H15Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5,16H9V18H5ZM5,6H9V8H5ZM5,11H9V13H5Z"/>
+</vector>

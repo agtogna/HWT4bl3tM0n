@@ -29,3 +29,7 @@ The SD card card is gone: the tablet's own metrics are not shown. While a server
 ## Limits
 
 `LocalMetricSource` reads CPU from `/proc/stat`, blocked for apps on API 26+. The app targets an API 24 tablet; on newer devices plug in another `MetricSource`.
+
+## Credits
+
+Card icons: [pixelarticons](https://github.com/halfmage/pixelarticons) by Gerrit Halfmann, MIT license (see `NOTICE`).

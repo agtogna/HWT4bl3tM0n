@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pixelarticons "memory-stick" (MIT, see NOTICE) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3,4H21V6H3ZM1,6H3V9H1ZM1,11H3V18H1ZM21,11H23V18H21ZM3,9H5V11H3ZM19,9H21V11H19ZM21,6H23V9H21ZM3,18H21V20H3ZM3,14H21V16H3ZM5,16H7V18H5ZM9,16H11V18H9ZM13,16H15V18H13ZM17,16H19V18H17ZM7,8H9V12H7ZM11,8H13V12H11ZM15,8H17V12H15Z"/>
+</vector>

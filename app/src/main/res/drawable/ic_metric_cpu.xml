@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pixelarticons "cpu" (MIT, see NOTICE) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5,3H19V5H5ZM5,19H19V21H5ZM3,5H5V19H3ZM19,5H21V19H19ZM9,7H15V9H9ZM9,15H15V17H9ZM7,9H9V15H7ZM15,9H17V15H15ZM11,1H13V3H11ZM11,21H13V23H11ZM1,11H3V13H1ZM21,11H23V13H21ZM21,7H23V9H21ZM21,15H23V17H21ZM1,15H3V17H1ZM1,7H3V9H1ZM7,1H9V3H7ZM15,1H17V3H15ZM15,21H17V23H15ZM7,21H9V23H7Z"/>
+</vector>

@@ -32,13 +32,16 @@ JAVA_HOME=/home/linuxbrew/.linuxbrew/Cellar/openjdk@17/17.0.21.0.3/libexec ./gra
 
 ## Layout
 
-- `MainActivity.kt`: `Dashboard` grid of `MetricCard`s. Tapping the screen cycles `mode` (filled, ECG, Grafana, data: two big cards, `DataView`, the raw text from `MetricSource.raw` and how it maps to each card).
+- `MainActivity.kt`: `Dashboard` grid of `MetricCard`s. Tapping the screen cycles `mode` (filled, ECG, Grafana, slices, data: two big cards, `DataView`, the raw text from `MetricSource.raw` and how it maps to each card).
+- Slices mode: Grafana charts without axis labels (`GrafanaChart(labels = false)`), one row of vertical slices in landscape (name, value and unit and legend items one per line) or one column of horizontal strips in portrait (data left, graph right).
+- Graph height: in every non-strip layout each card's info block is as tall as the tallest (`infoMax`, px, kept per layout key and saved in the prefs), so graphs have the same height and fill the rest, and mode switches and restarts do not bounce. A layout measured for the first time can jump once.
 - `DashboardViewModel.kt`: turns `MetricSource` output into `Card`s holding a ring buffer (`SLOTS` samples, `INTERVAL_S` apart; `head` is the next slot to write, `t` the uptime ms of the newest sample, `seq` the count of samples written so far; `Card.sweep()` = `seq / SLOTS` changes exactly when the head wraps).
 - `MetricSource.kt`, `LocalMetricSource.kt`, `Cpu.kt`: metric collection. Tests in `app/src/test`.
 - `PrometheusMetricSource.kt`: default source. Finds `server/metrics-server.js` (zero-dep Node server on the PC, Prometheus text) by scanning the local /24 on :9100 once at start (64 probes at a time, gives up after 1 min: cards read `off`), then polls it and computes rates from the counters; after a drop it keeps polling that address with backoff up to 30 s, emitting an unreadable sample every `INTERVAL_S`. Fetches have a 3 s watchdog, a 64 KiB body cap and no redirects. TEMP is the hottest of CPU, Chip, GPU and Disk temps from hwmon; FAN has one legend entry per fan. Both cards are always present and read `n/a` without sensors.
 - Data mode (`DataView`): the series-name constants (`CPU`, `TEMP`, ...), `TEMP_NAMES`, `rawColor` and `rawFanKeys` in `PrometheusMetricSource.kt` drive the formulas (`SOURCES` in `MainActivity.kt`) and the value colors of the INPUT card: change them together with `parseProm`/`promTemps`/`promFans`. `rawColor` returns null for lines the parser drops. INPUT lines are capped at 60 lines of 200 chars.
 - `server/metrics-server.js`: zero-dep Node Prometheus server; its hwmon lines (`node_hwmon_temp_celsius`, `node_hwmon_fan_rpm`) feed TEMP and FAN. `FAKE_FANS=1` adds two fake fan lines for manual testing only.
-- `GrafanaChart.kt`: third mode, scrolling time series with axes (tap cycles filled, ECG, Grafana).
+- `PixelIcon.kt`: pixelarticons (MIT, see `NOTICE`) as vector drawables `ic_metric_<id>.xml`, drawn next to each card name (`Name` in `MainActivity.kt`); add a metric id to `ICONS` and a drawable to give it an icon.
+- `GrafanaChart.kt`: third and fourth (slices) mode, scrolling time series with axes (tap cycles filled, ECG, Grafana, slices); `labels = false` drops the axis labels.
 - `Chart.kt`: filled and ECG chart composable; `filled` adds stacked areas, a dashed grid and a lighter outline tint (so the line shows against its own fill), otherwise ECG look. Glow and head dots are shared.
 
 ## Conventions

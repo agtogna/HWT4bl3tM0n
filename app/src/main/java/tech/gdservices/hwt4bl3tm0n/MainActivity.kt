@@ -16,10 +16,16 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +67,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -105,7 +112,16 @@ internal fun fmtAxis(v: Float, unit: String, ref: Float = v, withUnit: Boolean =
     return if (withUnit && u.isNotEmpty()) "$n\n$u" else n
 }
 
-private enum class Mode { FILLED, ECG, GRAFANA, DATA }
+/** Card name with its pixel icon, as tall as the text. */
+@Composable
+private fun Name(m: Metric, size: TextUnit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PixelIcon(m.id, with(LocalDensity.current) { size.toDp() }, Color.White.copy(alpha = 0.9f))
+        Text(m.label, fontSize = size, fontFamily = Pixel)
+    }
+}
+
+private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
@@ -142,10 +158,18 @@ private fun gridSize(n: Int, landscape: Boolean): Pair<Int, Int> {
 private fun Dashboard(vm: DashboardViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val (cols, rows) = gridSize(cards.size, landscape)
-    val gap = Arrangement.spacedBy(12.dp)
     var mode by rememberSaveable { mutableStateOf(0) }
+    val slices = Mode.entries[mode] == Mode.SLICES
+    // slices: one row of vertical slices in landscape, one column of horizontal strips in portrait
+    val (cols, rows) = if (slices) (if (landscape) maxOf(cards.size, 1) to 1 else 1 to maxOf(cards.size, 1)) else gridSize(cards.size, landscape)
+    val gap = Arrangement.spacedBy(12.dp)
+    // tallest card info (px) on this screen: all graphs get the same height. Kept per layout, not reset on a mode switch, so modes that lay cards out alike (filled, ECG, Grafana) do not bounce and a visited layout comes back at once.
     val prefs = LocalContext.current.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
+    val infoMaxes = remember { HashMap<String, MutableIntState>() }
+    val d = LocalDensity.current
+    val infoKey = "info_${rows > 1 || slices}_${slices}_${landscape}_${cards.size}_${d.density}_${d.fontScale}" // px depend on density and font scale
+    val infoMax = infoMaxes.getOrPut(infoKey) { mutableIntStateOf(prefs.getInt(infoKey, 0)) } // saved, so a layout is right from the first frame after a restart
+    LaunchedEffect(infoKey, infoMax.intValue) { if (infoMax.intValue > 0) prefs.edit().putInt(infoKey, infoMax.intValue).apply() }
     val orderKey = if (landscape) "order_landscape" else "order_portrait"
     var order by remember(orderKey) { mutableStateOf(decodeOrder(prefs.getString(orderKey, null))) }
     val shown by rememberUpdatedState(orderCards(cards, order))
@@ -203,7 +227,7 @@ private fun Dashboard(vm: DashboardViewModel) {
                                 if (drag == i) { translationX = offset.x; translationY = offset.y; scaleX = 1.05f; scaleY = 1.05f; shadowElevation = 16.dp.toPx(); shape = cardShape }
                             }
                             .then(if (i == target) Modifier.border(2.dp, outline, cardShape) else Modifier),
-                        compact = rows > 1, Mode.entries[mode],
+                        compact = rows > 1 || slices, Mode.entries[mode], side = slices && !landscape, infoMax,
                     )
                 } else Spacer(Modifier.weight(1f))
             }
@@ -251,7 +275,7 @@ private fun DataView(raw: StateFlow<List<String>>, cards: List<Card>, modifier: 
                 val m = c.metric
                 Column {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(m.label, fontSize = 22.sp, fontFamily = Pixel)
+                        Name(m, 24.sp)
                         Spacer(Modifier.weight(1f))
                         Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = 30.sp, fontFamily = Pixel, color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max }))
                     }
@@ -271,33 +295,48 @@ private fun DataCard(title: String, modifier: Modifier, content: @Composable () 
 }
 
 @Composable
-private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boolean, mode: Mode) {
+private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boolean, mode: Mode, side: Boolean = false, infoMax: MutableIntState) {
     val m = card.metric
     val color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max })
+    val slices = mode == Mode.SLICES
+    val stack = slices && !side
+    val pad = Modifier.padding(if (compact) 10.dp else 16.dp)
+    val space = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
     M3Card(modifier) {
-        Column(Modifier.padding(if (compact) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(m.label, fontSize = if (compact) 22.sp else 30.sp, fontFamily = Pixel)
+        // horizontal slice: data on the left, graph on the right; slices drop the axis labels to save space
+        @Composable fun Info(m2: Modifier) = Box(m2.heightIn(min = with(LocalDensity.current) { infoMax.intValue.toDp() })) { Column(Modifier.onSizeChanged { if (it.height > infoMax.intValue) infoMax.intValue = it.height }, verticalArrangement = space) {
+            val shown = m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a"
+            if (stack) { // vertical slice: name, number and unit one per line
+                Name(m, 24.sp)
+                val n = shown.takeWhile { it.isDigit() || it == '.' || it == '-' }
+                Text(n.ifEmpty { shown }, fontSize = 44.sp, fontFamily = Pixel, color = color)
+                shown.drop(n.length).trim().takeIf { it.isNotEmpty() }?.let { Text(it, fontSize = 22.sp, fontFamily = Pixel, color = color) }
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Name(m, if (compact) 24.sp else 32.sp)
                 Spacer(Modifier.weight(1f))
-                Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = if (compact) 44.sp else 80.sp, fontFamily = Pixel, color = color)
+                Text(shown, fontSize = if (compact) 44.sp else 80.sp, fontFamily = Pixel, color = color)
             }
             if (m.bar) Row(Modifier.fillMaxWidth().height(10.dp)) {
                 m.segments.forEach { Box(Modifier.weight(maxOf(it.value, 0.001f)).height(10.dp).background(Color(it.color))) }
             }
             Column { // legend and max lines sit together, without the card's spacing
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                // vertical slice: too narrow for side-by-side items, so one per line
+                @Composable fun Legend(items: @Composable (Modifier) -> Unit) =
+                    if (stack) Column(Modifier.fillMaxWidth()) { items(Modifier.fillMaxWidth()) } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { items(Modifier.weight(1f)) }
+                Legend { w ->
                     m.segments.filter { it.legend }.forEach {
-                        Text("${it.name} ${fmt(it.value, m.unit)}", Modifier.weight(1f), Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${it.name} ${fmt(it.value, m.unit)}", w, Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (m.id == "disk" || m.id == "net") Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                if (m.id == "disk" || m.id == "net") Legend { w ->
                     card.segs.filter { it.legend }.forEach {
-                        Text("max ${it.name} ${fmt(card.peaks[it.name] ?: 0f, m.unit)}", Modifier.weight(1f), Color(it.color).copy(alpha = 0.75f), if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("max ${it.name} ${fmt(card.peaks[it.name] ?: 0f, m.unit)}", w, Color(it.color).copy(alpha = 0.75f), if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            val chart = Modifier.weight(1f).fillMaxWidth()
-            if (mode == Mode.GRAFANA) GrafanaChart(card, chart) else Chart(card, old, filled = mode == Mode.FILLED, chart)
-        }
+        } }
+        @Composable fun Plot(m2: Modifier) = if (mode == Mode.GRAFANA || slices) GrafanaChart(card, m2, labels = !slices) else Chart(card, old, filled = mode == Mode.FILLED, m2)
+        if (side) Row(pad, Arrangement.spacedBy(12.dp)) { Info(Modifier.weight(0.4f).fillMaxHeight()); Plot(Modifier.weight(0.6f).fillMaxHeight()) }
+        else Column(pad, space) { Info(Modifier); Plot(Modifier.weight(1f).fillMaxWidth()) } // every card's info is as tall as the tallest, so all graphs get the same height and fill the rest
     }
 }
