@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val PORT = 9100
+private const val PORT = 9117 // the FanControl plugin (METRICS_SCHEMA.md); the Node server uses it too
 private const val SCAN_CONCURRENCY = 64
 private const val MAX_BACKOFF_MS = 30_000L
 private const val SCAN_GIVE_UP_MS = 60_000L
@@ -90,7 +90,7 @@ internal fun rawColor(line: String, fans: List<String>): Long? {
         name == DISK_WRITTEN -> PINK
         name == NET_RX -> YELLOW
         name == NET_TX -> MAGENTA
-        name == TEMP -> TEMP_NAMES.firstOrNull { promLabel(labels, "chip") in it.first.split('|') }?.let { TEMP_COLORS.getValue(it.second) }
+        name == TEMP -> TEMP_NAMES.firstOrNull { inGroup(promLabel(labels, "chip"), it.first) }?.let { TEMP_COLORS.getValue(it.second) }
         name == FAN -> FAN_COLORS[fans.indexOf(fanKey(labels)).coerceAtLeast(0) % FAN_COLORS.size]
         else -> null
     }
@@ -154,7 +154,7 @@ internal fun readCapped(r: Reader, maxChars: Int): String? {
 /** MEM from MemAvailable, split into sys, run, cache and free; null when MemTotal, MemAvailable or MemFree is missing. */
 internal fun promMem(kb: Map<String, Long>): Metric {
     val total = kb["MemTotal"]?.takeIf { it > 0 }?.toFloat()
-    val avail = kb["MemAvailable"]; val free = kb["MemFree"]
+    val avail = kb["MemAvailable"]; val free = kb["MemFree"] ?: avail // the plugin leaves MemFree out when Windows refuses the page-list call
     if (total == null || avail == null || free == null) return Metric("mem", "MEM", null)
     val cache = (kb["Buffers"] ?: 0) + (kb["Cached"] ?: 0)
     val sys = (kb["Slab"] ?: 0) + (kb["KernelStack"] ?: 0) + (kb["PageTables"] ?: 0)
@@ -166,13 +166,15 @@ internal fun promMem(kb: Map<String, Long>): Metric {
     ))
 }
 
-internal val TEMP_NAMES = listOf("coretemp" to "CPU", "acpitz" to "Chip", "amdgpu|nvidia|radeon|nouveau" to "GPU", "nvme" to "Disk") // acpitz is the generic ACPI zone: best guess for the chipset
+// chips match by prefix: Linux hwmon names, then the plugin's (amdcpu_0, lpc_nct6798d, gpu_nvidia_0, nvme_2); acpitz and lpc are the generic board zones: best guess for the chipset
+internal val TEMP_NAMES = listOf("coretemp|amdcpu|intelcpu" to "CPU", "acpitz|lpc" to "Chip", "amdgpu|nvidia|radeon|nouveau|gpu|adlx" to "GPU", "nvme|ahci|hdd|ssd" to "Disk")
+private fun inGroup(chip: String, chips: String) = chips.split('|').any { chip.startsWith(it) }
 private val TEMP_COLORS = mapOf("CPU" to RED, "Chip" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
 private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 
 /** TEMP: the big number is the hottest sensor; every sensor group is its own unstacked line. Null when no sensor. */
 internal fun promTemps(t: Map<String, Float>): Metric {
-    val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { it in chips.split('|') }.values.maxOrNull()?.let { name to it } }
+    val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { inGroup(it, chips) }.values.maxOrNull()?.let { name to it } }
     val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
     return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, axisStart = 100f, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
 }
@@ -224,7 +226,7 @@ private fun httpGet(target: String, reuse: Boolean): String? = try {
 
 // shortcut: cleartext HTTP, no auth; fine on a trusted LAN, add TLS/config beyond that
 /**
- * Polls [url], or when null finds the server by scanning the local /24s for :9100/metrics (SCAN_CONCURRENCY at a time; retried only until one is found,
+ * Polls [url], or when null finds the server by scanning the local /24s for :9117 /metrics (SCAN_CONCURRENCY at a time; retried only until one is found,
  * and given up after SCAN_GIVE_UP_MS, when the cards show "off" and the flow ends; "off" can land up to FETCH_DEADLINE_MS late, the blocking probes cannot be interrupted).
  * The address found is kept on this instance, so a restarted flow (the activity stopped and resumed, e.g. screen off and on) polls it at once instead of scanning again;
  * if it fails STALE_FAILS polls in a row before answering once in that flow (the PC may have a new DHCP lease), it is dropped and the flow scans again. A pinned [url] is never dropped.
@@ -269,11 +271,9 @@ class PrometheusMetricSource(
         var prevT = 0L
         var fails = 0 // consecutive failed scans or polls
         var answered = false // a poll succeeded in this flow
-        var fetchMs = 0L // last poll's duration, taken off the wait so samples land every INTERVAL_S, not INTERVAL_S + fetch (the head glide would stall)
         val deadline = now() + SCAN_GIVE_UP_MS
         while (true) {
             var wait = backoffMs(fails)
-            if (fails == 0) wait = (wait - fetchMs).coerceAtLeast(0)
             if (base == null) wait = wait.coerceAtMost(deadline - now()).coerceAtLeast(0)
             var left = wait
             while (left > 0) {
@@ -290,10 +290,8 @@ class PrometheusMetricSource(
                 fails = if (base == null) fails + 1 else 0
                 continue
             }
-            val t0 = now()
             val cur = fetch(base, reuse = true) { body -> _raw.value = body.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.take(MAX_RAW_LINES).map { it.take(MAX_RAW_LINE) }.toList() }
             val t = now()
-            fetchMs = t - t0
             if (cur == null) {
                 prev = null; fails++; _raw.value = emptyList(); emit(unreadable())
                 if (!answered && base != pinned && fails >= STALE_FAILS) { base = null; found = null; fails = 0 }

@@ -229,4 +229,21 @@ class RawColorTest {
         assertEquals(2, calls)
         assertTrue(src.raw.value.isNotEmpty())
     }
+
+    @Test fun fanControlPluginSample() {
+        val p = parseProm("""
+            node_cpu_seconds_total{cpu="total",mode="user"} 4
+            node_cpu_seconds_total{cpu="total",mode="idle"} 12
+            node_memory_MemTotal_bytes 2048000
+            node_memory_MemAvailable_bytes 1024000
+            node_hwmon_temp_celsius{chip="amdcpu_0",sensor="temp1"} 50
+            node_hwmon_temp_celsius{chip="amdcpu_0",sensor="temp3"} 61
+            node_hwmon_temp_celsius{chip="nvme_2",sensor="temp1"} 40
+            node_hwmon_temp_celsius{chip="lpc_nct6798d",sensor="temp4"} 35
+        """.trimIndent())
+        assertEquals(1600L, p.cpu!!.total)
+        assertEquals(61f, p.temps["amdcpu_0"]!!, 0f)
+        assertEquals(listOf("CPU", "Chip", "Disk"), promTemps(p.temps).segments.map { it.name })
+        assertEquals(50f, promMem(mapOf("MemTotal" to 2000L, "MemAvailable" to 1000L)).value!!, 0.01f) // no MemFree line
+    }
 }
