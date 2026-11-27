@@ -2,6 +2,7 @@ package tech.gdservices.hwt4bl3tm0n
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -209,6 +210,14 @@ class RawColorTest {
         assertEquals(GREEN, rawColor(fans[0], k))
     }
 
+    @Test fun unmappedValuesGetAStableFamilyColor() {
+        val a = rawValueColor("node_hwmon_in_volts{chip=\"a\",sensor=\"in0\"} 1.2", emptyList())
+        assertNotNull(a)
+        assertEquals(a, rawValueColor("node_hwmon_in_volts{chip=\"b\",sensor=\"in1\"} 3.3", emptyList()))
+        assertEquals(CYAN, rawValueColor("node_disk_read_bytes_total{device=\"d\"} 1", emptyList())) // mapped lines keep their segment color
+        assertNull(rawValueColor("node_hwmon_in_volts{chip=\"a\"} NaN", emptyList()))
+    }
+
     @Test fun rejectedOrUnknownLinesHaveNoColor() {
         assertNull(rawColor("node_hwmon_temp_celsius{chip=\"nvme\"} NaN", emptyList()))
         assertNull(rawColor("something_else 1", emptyList()))
@@ -218,7 +227,7 @@ class RawColorTest {
     @Test fun aDropEmitsOneUnreadableSamplePerIntervalThenRecovers() = runBlocking {
         var calls = 0
         val body = "node_hwmon_temp_celsius{chip=\"coretemp\",sensor=\"temp1\",label=\"Package id 0\"} 45\n"
-        val src = PrometheusMetricSource("http://pc/metrics", now = { System.nanoTime() / 1_000_000 }, get = { u, _ -> if (!u.endsWith("/metrics")) null else if (calls++ == 0) null else body }) // layout, compact and full answer 404: plain /metrics
+        val src = FanControlMetricSource("http://pc/metrics", now = { System.nanoTime() / 1_000_000 }, get = { u, _, _ -> if (!u.endsWith("/metrics")) null else if (calls++ == 0) null else body }) // layout, compact and full answer 404: plain /metrics
         val t0 = System.nanoTime()
         val out = src.metrics().take(3).toList()
         val ms = (System.nanoTime() - t0) / 1_000_000

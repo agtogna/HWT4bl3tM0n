@@ -13,8 +13,11 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +41,7 @@ private const val MAX_BODY_CHARS = 1 shl 16 // real output is a few KB; 64 scan 
 private const val MAX_FULL_CHARS = 1 shl 18 // /metrics_full lists every sensor, about 4x /metrics
 private const val MAX_FULL_LINES = 2000 // the full page scrolls; lines beyond this are cut
 private const val FULL_EVERY = 10 // polls between /metrics_full fetches while the full page is on screen
+private const val FULL_STALE_FAILS = 3 // failed /metrics_full fetches in a row before the full page reads n/a
 private const val COMPACT_RETRY = 30 // polls on plain /metrics before /metrics_layout + /metrics_compact are tried again after a failure
 private const val FETCH_DEADLINE_MS = 3000L // the 1 s socket timeouts are per read, so a trickling host would never hit them; the watchdog enforces this total
 // sane per-series ceilings that keep sums and *100 within Long: byte counters can legitimately pass 1e15 (1 PB) on a busy host
@@ -83,12 +87,20 @@ private fun fanKey(labels: String) = promLabel(labels, "label").ifEmpty { "${pro
 /** Fan names of the raw [lines] in legend order (sorted, as promFans lists them). */
 internal fun rawFanKeys(lines: List<String>): List<String> = lines.mapNotNull { l -> PROM_LINE.find(l.trim())?.takeIf { it.groupValues[1] == FAN && promValue(FAN, it.groupValues[3]) != null }?.let { fanKey(it.groupValues[2]) } }.distinct().sorted()
 
+// muted tones, none of them a chart segment color, so a family-colored value is never mistaken for one a card uses
+private val FAMILY_COLORS = longArrayOf(0xFFB0BEC5, 0xFFA1887F, 0xFF80CBC4, 0xFFE6EE9C, 0xFFFFAB91, 0xFFBCAAA4, 0xFF9FA8DA, 0xFFC5E1A5)
+
 /** ARGB of the chart segment a raw line feeds, the same as on the cards; null when the line feeds none (MemTotal, MemAvailable). [fans] is rawFanKeys of the same lines. */
-internal fun rawColor(line: String, fans: List<String>): Long? {
+internal fun rawColor(line: String, fans: List<String>): Long? = lineColor(line, fans, family = false)
+
+/** Color of a raw line's value: its chart segment's ([rawColor]), else one per metric family (the name up to its third `_`, so node_hwmon_in_volts and node_hwmon_in_x share one); null for a line the parser drops. */
+internal fun rawValueColor(line: String, fans: List<String>): Long? = lineColor(line, fans, family = true)
+
+private fun lineColor(line: String, fans: List<String>, family: Boolean): Long? {
     val m = PROM_LINE.find(line.trim()) ?: return null
     val name = m.groupValues[1]; val labels = m.groupValues[2]
     if (promValue(name, m.groupValues[3]) == null) return null // the parser drops this line, so it feeds no card
-    return when {
+    val segment = when {
         name == CPU -> when (PROM_MODE.find(labels)?.groupValues?.get(1)) { "user", "nice" -> GREEN; "system", "irq", "softirq" -> RED; "iowait" -> ORANGE; else -> GREY }
         name.startsWith(MEM) -> when (name.removePrefix(MEM).removeSuffix("_bytes")) { "Buffers", "Cached" -> PURPLE; "Slab", "KernelStack", "PageTables" -> RED; "MemFree" -> GREY; else -> null }
         name == DISK_READ -> CYAN
@@ -99,6 +111,8 @@ internal fun rawColor(line: String, fans: List<String>): Long? {
         name == FAN -> FAN_COLORS[fans.indexOf(fanKey(labels)).coerceAtLeast(0) % FAN_COLORS.size]
         else -> null
     }
+    if (segment != null || !family) return segment
+    return FAMILY_COLORS[(name.split('_').take(3).joinToString("_").hashCode() and 0x7fffffff) % FAMILY_COLORS.size]
 }
 
 /** Parses Prometheus text exposition. Disk is in sectors (bytes/512) to match /proc/diskstats, net in bytes, cpu in jiffies (seconds*100). */
@@ -147,7 +161,8 @@ internal fun parseProm(text: String): Prom {
 /** A /metrics_layout or /metrics_compact body: the layout [id] and the lines between the `L<id>` and `C<crc>` frame lines. */
 internal class Framed(val id: String, val lines: List<String>)
 
-internal fun crcHex(s: String): String = "%08x".format(CRC32().apply { update(s.toByteArray()) }.value)
+// shortcut: the CRC runs over the UTF-8 re-encoding of the decoded text; a body that is not UTF-8 fails it and the poll falls back to plain /metrics
+internal fun crcHex(s: String): String = "%08x".format(CRC32().apply { update(s.toByteArray(Charsets.UTF_8)) }.value)
 
 /** Splits `L<id>`, lines, `C<crc>`; null when a frame line is missing or the CRC of everything before the `C` line differs. */
 internal fun parseFramed(body: String): Framed? {
@@ -232,9 +247,8 @@ private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfa
     .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
     .mapNotNull { it.hostAddress }.toList()
 
-/** Body of a 200 from [target], null on any failure, other status or a body over MAX_BODY_CHARS (MAX_FULL_CHARS for /metrics_full). [reuse] puts the socket back in the keep-alive pool after a fully read 200. */
-private fun httpGet(target: String, reuse: Boolean): String? = try {
-    val cap = if (target.endsWith("/metrics_full")) MAX_FULL_CHARS else MAX_BODY_CHARS
+/** Body of a 200 from [target], null on any failure, other status or a body over [maxChars]. [reuse] puts the socket back in the keep-alive pool after a fully read 200. */
+private fun httpGet(target: String, reuse: Boolean, maxChars: Int): String? = try {
     val c = URL(target).openConnection() as HttpURLConnection
     c.connectTimeout = 1000; c.readTimeout = 1000
     c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
@@ -242,7 +256,7 @@ private fun httpGet(target: String, reuse: Boolean): String? = try {
     var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
     try {
         if (c.responseCode != 200) null
-        else c.inputStream.bufferedReader().use { r -> readCapped(r, cap) }?.also { pooled = reuse }
+        else c.inputStream.bufferedReader().use { r -> readCapped(r, maxChars) }?.also { pooled = reuse }
     } finally { abort.cancel(false); if (!pooled) c.disconnect() }
 } catch (e: Exception) { null }
 
@@ -256,10 +270,10 @@ private fun httpGet(target: String, reuse: Boolean): String? = try {
  * it still emits an unreadable sample every INTERVAL_S meanwhile, because the charts assume one slot per INTERVAL_S.
  * [now] (uptime ms) and [get] (see httpGet) are parameters only so tests can run the loop without Android or a network.
  */
-class PrometheusMetricSource(
+class FanControlMetricSource(
     url: String? = null,
     private val now: () -> Long = SystemClock::elapsedRealtime,
-    private val get: (String, Boolean) -> String? = ::httpGet,
+    private val get: (String, Boolean, Int) -> String? = ::httpGet,
 ) : MetricSource {
 
     private val _raw = MutableStateFlow(emptyList<String>())
@@ -274,7 +288,7 @@ class PrometheusMetricSource(
     private var plainLeft = 0 // polls still on plain /metrics after /metrics_layout or /metrics_compact failed
 
     private fun fetch(target: String, reuse: Boolean = false, onBody: ((String) -> Unit)? = null): Prom? =
-        get(target, reuse)?.also { onBody?.invoke(it) }?.let(::parseProm)
+        get(target, reuse, MAX_BODY_CHARS)?.also { onBody?.invoke(it) }?.let(::parseProm)
 
     private fun setRaw(body: String) {
         _raw.value = body.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.take(MAX_RAW_LINES).map { it.take(MAX_RAW_LINE) }.toList()
@@ -283,9 +297,9 @@ class PrometheusMetricSource(
     /** The sample lines of [root]'s /metrics from its layout and compact bodies; null when either is missing, fails its CRC or the layout id changed twice. */
     private fun compactText(root: String): String? {
         repeat(2) {
-            val l = layout ?: get("$root/metrics_layout", true)?.let(::parseFramed)?.takeIf { it.id == crcHex(it.lines.joinToString("") { k -> k + "\n" }) } ?: return null
+            val l = layout ?: get("$root/metrics_layout", true, MAX_BODY_CHARS)?.let(::parseFramed)?.takeIf { it.id == crcHex(it.lines.joinToString("") { k -> k + "\n" }) } ?: return null
             layout = l
-            val c = parseFramed(get("$root/metrics_compact", true) ?: return null) ?: return null
+            val c = parseFramed(get("$root/metrics_compact", true, MAX_BODY_CHARS) ?: return null) ?: return null
             if (c.id == l.id && c.lines.size == l.lines.size) return l.lines.zip(c.lines) { k, v -> "$k $v" }.joinToString("\n")
             layout = null // the server's sensor list changed: fetch the layout again
         }
@@ -327,49 +341,60 @@ class PrometheusMetricSource(
         var probed = false // /metrics_full was asked since the host last answered
         var wasOn = false // the full page was on screen at the previous poll
         var fullIn = 0 // polls until the next /metrics_full fetch
+        var fullJob: Job? = null
+        var fullFails = 0 // consecutive failed /metrics_full fetches
+        val fullScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val deadline = now() + SCAN_GIVE_UP_MS
-        while (true) {
-            var wait = backoffMs(fails)
-            if (base == null) wait = wait.coerceAtMost(deadline - now()).coerceAtLeast(0)
-            var left = wait
-            while (left > 0) {
-                val step = minOf(left, (INTERVAL_S * 1000).toLong())
-                delay(step); left -= step
-                if (left > 0) emit(unreadable())
+        try {
+            while (true) {
+                var wait = backoffMs(fails)
+                if (base == null) wait = wait.coerceAtMost(deadline - now()).coerceAtLeast(0)
+                var left = wait
+                while (left > 0) {
+                    val step = minOf(left, (INTERVAL_S * 1000).toLong())
+                    delay(step); left -= step
+                    if (left > 0) emit(unreadable())
+                }
+                if (base == null) {
+                    emit(unreadable())
+                    val left = deadline - now()
+                    base = if (left > 0) withTimeoutOrNull(left) { scan() } else null
+                    found = base
+                    fullJob?.cancel(); resetHost()
+                    if (base == null && now() >= deadline) { emit(unreadable(off = true)); return@flow }
+                    fails = if (base == null) fails + 1 else 0
+                    probed = false
+                    continue
+                }
+                val cur = poll(base)
+                val t = now()
+                if (cur == null) {
+                    prev = null; fails++; _raw.value = emptyList(); emit(unreadable())
+                    probed = false // asked again once the host answers
+                    if (!answered && base != pinned && fails >= STALE_FAILS) { base = null; found = null; fails = 0; fullJob?.cancel(); resetHost() }
+                    continue
+                }
+                answered = true; fails = 0
+                val p = prev
+                val secs = (t - prevT) / 1000f
+                emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
+                prev = cur; prevT = t
+                // /metrics_full: asked once per host (answering 200 puts the full page in the tap cycle), then only while that page is on screen: at once, then every FULL_EVERY polls
+                val on = want
+                if (on && !wasOn) fullIn = 0
+                wasOn = on
+                if (fullJob?.isActive != true && (!probed || (on && _full.value != null && fullIn-- <= 0))) {
+                    probed = true; fullIn = FULL_EVERY - 1
+                    val url = "${base.removeSuffix("/metrics")}/metrics_full"
+                    fullJob = fullScope.launch(start = CoroutineStart.ATOMIC) { // off the poll loop: a slow 256 KiB body must not delay the next sample
+                        val body = get(url, true, MAX_FULL_CHARS)
+                        ensureActive() // a cancelled fetch (host changed, flow ended) must not write
+                        if (body != null) { fullFails = 0; _full.value = fullLines(body) }
+                        else if (_full.value != null && ++fullFails >= FULL_STALE_FAILS) _full.value = emptyList() // the page reads n/a instead of showing old lines
+                    }
+                }
             }
-            if (base == null) {
-                emit(unreadable())
-                val left = deadline - now()
-                base = if (left > 0) withTimeoutOrNull(left) { scan() } else null
-                found = base
-                resetHost()
-                if (base == null && now() >= deadline) { emit(unreadable(off = true)); return@flow }
-                fails = if (base == null) fails + 1 else 0
-                probed = false
-                continue
-            }
-            val cur = poll(base)
-            val t = now()
-            if (cur == null) {
-                prev = null; fails++; _raw.value = emptyList(); emit(unreadable())
-                probed = false // asked again once the host answers
-                if (!answered && base != pinned && fails >= STALE_FAILS) { base = null; found = null; fails = 0; resetHost() }
-                continue
-            }
-            answered = true; fails = 0
-            val p = prev
-            val secs = (t - prevT) / 1000f
-            emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
-            prev = cur; prevT = t
-            // /metrics_full: asked once per host (answering 200 puts the full page in the tap cycle), then only while that page is on screen: at once, then every FULL_EVERY polls
-            val on = want
-            if (on && !wasOn) fullIn = 0
-            wasOn = on
-            if (!probed || (on && _full.value != null && fullIn-- <= 0)) {
-                probed = true; fullIn = FULL_EVERY - 1
-                get("${base.removeSuffix("/metrics")}/metrics_full", true)?.let { _full.value = fullLines(it) }
-            }
-        }
+        } finally { fullScope.cancel() }
     }.flowOn(Dispatchers.IO)
 
     private fun resetHost() { layout = null; plainLeft = 0; _full.value = null }

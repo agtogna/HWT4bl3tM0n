@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
@@ -78,8 +79,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 internal val Pixel = FontFamily(Font(R.font.boldpixels))
 private val LabelColor = Color.White.copy(alpha = 0.75f)
@@ -127,7 +129,7 @@ private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA, FULL }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
-        viewModelFactory { initializer { DashboardViewModel(PrometheusMetricSource(), CardStore(File(filesDir, "cards.bin"))) } }
+        viewModelFactory { initializer { DashboardViewModel(FanControlMetricSource(), CardStore(File(filesDir, "cards.bin"))) } }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,8 +163,9 @@ private fun Dashboard(vm: DashboardViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var mode by rememberSaveable { mutableStateOf(0) }
-    val hasFull by vm.full.map { it != null }.collectAsStateWithLifecycle(false) // the server serves /metrics_full: its page is in the tap cycle
-    val modes = if (hasFull) Mode.entries else Mode.entries - Mode.FULL
+    val fullText = remember { mutableStateOf(AnnotatedString("n/a")) } // outlives the FULL page, so re-entering shows the last text while the new one is colored
+    val fullOffered = vm.full.collectAsStateWithLifecycle().value != null
+    val modes = if (fullOffered) Mode.entries else Mode.entries - Mode.FULL // the server serves /metrics_full: its page is in the tap cycle
     val cur = modes[mode.coerceAtMost(modes.lastIndex)]
     LaunchedEffect(cur) { vm.wantFull(cur == Mode.FULL) }
     val slices = cur == Mode.SLICES
@@ -199,7 +202,7 @@ private fun Dashboard(vm: DashboardViewModel) {
         val data = cur == Mode.DATA
         val full = cur == Mode.FULL
         if (data) DataView(vm.raw, shown, Modifier.weight(1f).fillMaxWidth(), gap)
-        if (full) FullView(vm.full, Modifier.weight(1f).fillMaxWidth())
+        if (full) FullView(vm.full, fullText, Modifier.weight(1f).fillMaxWidth())
         for (r in 0 until if (data || full) 0 else rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
             for (c in 0 until cols) {
                 val i = r * cols + c
@@ -243,7 +246,7 @@ private fun Dashboard(vm: DashboardViewModel) {
     } }
 }
 
-// the formula behind each card's number, built from the series names the parser reads (PrometheusMetricSource.kt) so it cannot drift; static, so only the values next to it recompose.
+// the formula behind each card's number, built from the series names the parser reads (FanControlMetricSource.kt) so it cannot drift; static, so only the values next to it recompose.
 // Δ = change since the previous poll, Δt = seconds between them
 private val SOURCES = mapOf(
     "cpu" to """CPU = usr + sys + iow
@@ -265,7 +268,7 @@ private fun rawText(lines: List<String>) = buildAnnotatedString {
         if (i > 0) append('\n')
         val cut = l.lastIndexOf(' ') + 1 // the value follows the last space
         append(l, 0, cut)
-        val c = rawColor(l, fans)?.let { Color(it) }?.let { c -> if (c.luminance() < 0.1f) LabelColor else c }
+        val c = rawValueColor(l, fans)?.let { Color(it) }?.let { c -> if (c.luminance() < 0.1f) LabelColor else c }
         if (c == null) append(l.substring(cut)) else withStyle(SpanStyle(color = c)) { append(l.substring(cut)) }
     }
 }
@@ -285,7 +288,7 @@ private fun DataView(raw: StateFlow<List<String>>, cards: List<Card>, modifier: 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Name(m, 24.sp)
                         Spacer(Modifier.weight(1f))
-                        Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = 30.sp, fontFamily = Pixel, color = if (m.max == null) Color.White else levelColor(m.value?.let { 100f * it / m.max }))
+                        Text(m.value?.let { fmt(it, m.unit) } ?: if (m.off) "off" else "n/a", fontSize = 30.sp, fontFamily = Pixel, color = if (m.max == null) m.segments.firstOrNull()?.let { Color(it.color) } ?: Color.White else levelColor(m.value?.let { 100f * it / m.max }))
                     }
                     if (lines.isNotEmpty()) Text(SOURCES[m.id].orEmpty(), fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
                 }
@@ -296,11 +299,12 @@ private fun DataView(raw: StateFlow<List<String>>, cards: List<Card>, modifier: 
 
 /** Fifth page: every line of /metrics_full (unfiltered), scrolling. */
 @Composable
-private fun FullView(full: StateFlow<List<String>?>, modifier: Modifier) {
+private fun FullView(full: StateFlow<List<String>?>, text: MutableState<AnnotatedString>, modifier: Modifier) {
     val lines by full.collectAsStateWithLifecycle()
+    // up to 2000 lines: colored off the main thread
+    LaunchedEffect(lines) { text.value = lines?.takeIf { it.isNotEmpty() }?.let { l -> withContext(Dispatchers.Default) { rawText(l) } } ?: AnnotatedString("n/a") }
     DataCard("FULL", modifier) {
-        val l = lines
-        Text(if (l.isNullOrEmpty()) AnnotatedString("n/a") else remember(l) { rawText(l) }, fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
+        Text(text.value, fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
     }
 }
 
