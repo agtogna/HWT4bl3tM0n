@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 
 internal val Pixel = FontFamily(Font(R.font.boldpixels))
 private val LabelColor = Color.White.copy(alpha = 0.75f)
@@ -122,7 +123,7 @@ private fun Name(m: Metric, size: TextUnit) {
     }
 }
 
-private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA }
+private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA, FULL }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
@@ -160,7 +161,11 @@ private fun Dashboard(vm: DashboardViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var mode by rememberSaveable { mutableStateOf(0) }
-    val slices = Mode.entries[mode] == Mode.SLICES
+    val hasFull by vm.full.map { it != null }.collectAsStateWithLifecycle(false) // the server serves /metrics_full: its page is in the tap cycle
+    val modes = if (hasFull) Mode.entries else Mode.entries - Mode.FULL
+    val cur = modes[mode.coerceAtMost(modes.lastIndex)]
+    LaunchedEffect(cur) { vm.wantFull(cur == Mode.FULL) }
+    val slices = cur == Mode.SLICES
     // slices: one row of vertical slices in landscape, one column of horizontal strips in portrait
     val (cols, rows) = if (slices) (if (landscape) maxOf(cards.size, 1) to 1 else 1 to maxOf(cards.size, 1)) else gridSize(cards.size, landscape)
     val gap = Arrangement.spacedBy(12.dp)
@@ -187,13 +192,15 @@ private fun Dashboard(vm: DashboardViewModel) {
     CompositionLocalProvider(LocalFrame provides rememberFrameTicker()) { Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             // the click that follows a long-press release is not a tap: it must not cycle the mode
-            .clickable(remember { MutableInteractionSource() }, indication = null) { if (SystemClock.uptimeMillis() - dragEnd[0] > 150) mode = (mode + 1) % Mode.entries.size }
+            .clickable(remember { MutableInteractionSource() }, indication = null) { if (SystemClock.uptimeMillis() - dragEnd[0] > 150) mode = (mode.coerceAtMost(modes.lastIndex) + 1) % modes.size }
             .statusBarsPadding().padding(12.dp),
         gap
     ) {
-        val data = Mode.entries[mode] == Mode.DATA
+        val data = cur == Mode.DATA
+        val full = cur == Mode.FULL
         if (data) DataView(vm.raw, shown, Modifier.weight(1f).fillMaxWidth(), gap)
-        for (r in 0 until if (data) 0 else rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
+        if (full) FullView(vm.full, Modifier.weight(1f).fillMaxWidth())
+        for (r in 0 until if (data || full) 0 else rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
             for (c in 0 until cols) {
                 val i = r * cols + c
                 val card = shown.getOrNull(i)
@@ -228,7 +235,7 @@ private fun Dashboard(vm: DashboardViewModel) {
                                 if (drag == i) { translationX = offset.x; translationY = offset.y; scaleX = 1.05f; scaleY = 1.05f; shadowElevation = 16.dp.toPx(); shape = cardShape }
                             }
                             .then(if (i == target) Modifier.border(2.dp, outline, cardShape) else Modifier),
-                        compact = rows > 1 || slices, Mode.entries[mode], side = slices && !landscape, infoMax,
+                        compact = rows > 1 || slices, cur, side = slices && !landscape, infoMax,
                     )
                 } else Spacer(Modifier.weight(1f))
             }
@@ -284,6 +291,16 @@ private fun DataView(raw: StateFlow<List<String>>, cards: List<Card>, modifier: 
                 }
             }
         }
+    }
+}
+
+/** Fifth page: every line of /metrics_full (unfiltered), scrolling. */
+@Composable
+private fun FullView(full: StateFlow<List<String>?>, modifier: Modifier) {
+    val lines by full.collectAsStateWithLifecycle()
+    DataCard("FULL", modifier) {
+        val l = lines
+        Text(if (l.isNullOrEmpty()) AnnotatedString("n/a") else remember(l) { rawText(l) }, fontSize = 12.sp, lineHeight = 14.sp, fontFamily = Pixel, color = LabelColor)
     }
 }
 

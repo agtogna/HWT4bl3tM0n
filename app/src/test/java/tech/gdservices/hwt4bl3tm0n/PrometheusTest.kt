@@ -218,7 +218,7 @@ class RawColorTest {
     @Test fun aDropEmitsOneUnreadableSamplePerIntervalThenRecovers() = runBlocking {
         var calls = 0
         val body = "node_hwmon_temp_celsius{chip=\"coretemp\",sensor=\"temp1\",label=\"Package id 0\"} 45\n"
-        val src = PrometheusMetricSource("http://pc/metrics", now = { System.nanoTime() / 1_000_000 }, get = { _, _ -> if (calls++ == 0) null else body })
+        val src = PrometheusMetricSource("http://pc/metrics", now = { System.nanoTime() / 1_000_000 }, get = { u, _ -> if (!u.endsWith("/metrics")) null else if (calls++ == 0) null else body }) // layout, compact and full answer 404: plain /metrics
         val t0 = System.nanoTime()
         val out = src.metrics().take(3).toList()
         val ms = (System.nanoTime() - t0) / 1_000_000

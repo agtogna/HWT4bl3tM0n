@@ -30,9 +30,16 @@ interface MetricSource {
 
     /** The newest incoming data as text lines, for the data view; empty when there is none or the source has no text form. */
     val raw: StateFlow<List<String>> get() = NO_RAW
+
+    /** The unfiltered data (the server's /metrics_full) as text lines for the full page; null when the source has none, and the page is then not offered. */
+    val full: StateFlow<List<String>?> get() = NO_FULL
+
+    /** Tells the source whether the full page is on screen: it fetches [full] only then. */
+    fun wantFull(on: Boolean) {}
 }
 
 private val NO_RAW = MutableStateFlow(emptyList<String>())
+private val NO_FULL = MutableStateFlow<List<String>?>(null)
 
 internal const val GREY = 0xFF3A3A44
 internal const val GREEN = 0xFF4CAF50
