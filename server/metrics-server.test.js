@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { loadLines, diskRateLines, diskSpaceLines, chipNameLines, diskInfoLines, otherLines, crc32, polling, cpuLines, labelLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render } = require('./metrics-server');
+const { loadLines, diskRateLines, diskSpaceLines, chipNameLines, diskInfoLines, otherLines, crc32, polling, cpuLines, labelLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render, withLabels } = require('./metrics-server');
 
 test('cpuLines uses aggregate line only, jiffies/100', () => {
   const out = cpuLines('cpu  100 10 50 1000 5 2 3 0 0 0\ncpu0 999 999 999 999 999 999 999 999 0 0\n');
@@ -104,7 +104,7 @@ test('full render adds every temperature, labelLines joins names, schema version
   assert.ok(!tempLines(e).some((l) => l.includes('chip="x"')));
   assert.ok(tempLines(e, true).some((l) => l.includes('chip="x"')));
   assert.deepStrictEqual(labelLines(e).slice(1), ['node_hwmon_sensor_label{chip="x",sensor="temp1",label="Odd"} 1']);
-  assert.ok(render().includes('\nfreenode_schema_version 1\n'));
+  assert.ok(render().includes('\nfreenode_schema_version 2\n'));
 });
 
 test('samples carry only chip and sensor, names are in the join tables', () => {
@@ -151,6 +151,12 @@ test('polling bodies are framed and line up with each other', () => {
   assert.strictEqual(l.rows.length, c.rows.length);
   assert.ok(l.rows.includes('node_cpu_count') && l.rows.some((r) => r.startsWith('node_cpu_seconds_total{cpu="total",mode="user"}')));
   assert.ok(!l.rows.some((r) => r.startsWith('#') || r.startsWith('node_hwmon_sensor_label') || r.startsWith('node_disk_info')));
+});
+
+test('withLabels puts the sensor_label name last in layout keys, only where the join table has one', () => {
+  const ls = ['# TYPE x gauge', 'node_hwmon_fan_rpm{chip="a",sensor="fan1"} 5', 'node_hwmon_fan_rpm{chip="a",sensor="fan2"} 6', 'node_cpu_count 4',
+    'node_hwmon_sensor_label{chip="a",sensor="fan1",label="Fan #1"} 1', 'node_hwmon_chip_names{chip="a",chip_name="a"} 1'];
+  assert.deepStrictEqual(withLabels(ls), ['node_hwmon_fan_rpm{chip="a",sensor="fan1",label="Fan #1"} 5', 'node_hwmon_fan_rpm{chip="a",sensor="fan2"} 6', 'node_cpu_count 4']);
 });
 
 test('render serves the status and version series of the schema', () => {

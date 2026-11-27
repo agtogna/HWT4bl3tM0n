@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 
-const SCHEMA_VERSION = 1; // METRICS_SCHEMA.md
+const SCHEMA_VERSION = 2; // METRICS_SCHEMA.md
 const VERSION = '1.0.0';
 const CPUS = os.cpus().length;
 // METRICS_SCHEMA.md answers from a snapshot reused for CacheSeconds (default 1 s). Off here (0): the app polls every 1 s, and two polls on one cached body read as a CPU delta of 0.
@@ -276,8 +276,18 @@ function framed(rows) {
   const id = crc32(keys.map((k) => k + '\n').join(''));
   return { id, keys, values: rows.map((r) => r.slice(r.lastIndexOf(' ') + 1)) };
 }
+// schema 2: layout keys of series with a node_hwmon_sensor_label entry end in that label
+function withLabels(ls) {
+  const names = new Map();
+  for (const l of ls) { const m = /^node_hwmon_sensor_label\{chip="(.*)",sensor="([^"]*)",label="(.*)"\} 1$/.exec(l); if (m) names.set(`${m[1]}\0${m[2]}`, m[3]); }
+  return ls.filter((l) => l && !l.startsWith('#') && !JOIN.test(l)).map((l) => {
+    const m = /^(node_hwmon_\w+)\{chip="(.*)",sensor="([^"]*)"\} (.*)$/.exec(l);
+    const name = m && names.get(`${m[2]}\0${m[3]}`);
+    return name == null ? l : `${m[1]}{chip="${m[2]}",sensor="${m[3]}",label="${name}"} ${m[4]}`;
+  });
+}
 function polling(kind) {
-  const f = framed(lines().filter((l) => l && !l.startsWith('#') && !JOIN.test(l)));
+  const f = framed(withLabels(lines()));
   const body = `L${f.id}\n` + (kind === 'layout' ? f.keys : f.values).map((l) => l + '\n').join('');
   return body + `C${crc32(body)}\n`;
 }
@@ -291,7 +301,7 @@ function cached(key, fn) {
   return v;
 }
 
-module.exports = { loadLines, diskRateLines, diskSpaceLines, labelLines, chipNameLines, diskInfoLines, otherLines, crc32, cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render, polling };
+module.exports = { loadLines, diskRateLines, diskSpaceLines, labelLines, chipNameLines, diskInfoLines, otherLines, crc32, cpuLines, memLines, diskLines, netLines, tempLines, fanLines, readHwmon, render, polling, withLabels };
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 9117;

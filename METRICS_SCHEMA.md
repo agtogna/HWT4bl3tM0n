@@ -29,14 +29,14 @@ which no longer exists (404):
 
 | Path | Body |
 |---|---|
-| `/metrics_layout` | the series keys (`name{labels}`), one per line, in sample order |
+| `/metrics_layout` | the series keys (`name{labels}`), one per line, in sample order. Series that `/metrics` joins to `node_hwmon_sensor_label` (all `node_hwmon_*`, `node_ratio`, `node_other_value`) carry that display name as a last `label` label, e.g. `node_hwmon_fan_rpm{chip="lpc_nct6798d",sensor="fan1",label="Back"}`, so a rename changes the layout id |
 | `/metrics_compact` | only the values, one per line, in the same order as the layout |
 
 Both are framed as `L<layout id>` on the first line, the lines, then `C<crc>` on the last. The layout id is the CRC-32 of the
 key lines (each followed by `\n`), so one short line says whether the values still match a cached layout. `<crc>` is the CRC-32
 (IEEE, as zlib) of every byte before the `C` line. Ids and CRCs are 8 lower-case hex digits. A client fetches the layout once,
 polls `/metrics_compact`, and refetches the layout whenever the id changes; it drops any body whose CRC does not match. A
-sample is `key + " " + value`, so joining the two bodies line by line gives the sample lines of `/metrics` without the join tables.
+sample is `key + " " + value`, so joining the two bodies line by line gives the sample lines of `/metrics` without the join tables (apart from the extra `label` label on the keys). `/metrics_compact` stays values only.
 
 Which one to scrape:
 
@@ -110,6 +110,17 @@ marked **counter**.
 If `node_fancontrol_engine_found` is 0, no sensor metric is present (the Windows CPU and memory metrics, which do not need the engine, still are). Alert on `node_fancontrol_engine_found == 0` and
 `node_scrape_collector_success{collector="fancontrol"} == 0`, not on missing sensors.
 
+### FanControl curves
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `node_fancontrol_curve_source` | `curve`, `chip`, `sensor` | one row per FanControl curve that takes a temperature as input (Graph, Linear, Auto and Trigger curves): `curve` is the curve's name in FanControl, and `chip` + `sensor` are the labels of the source temperature's own series (`node_hwmon_temp_celsius`, for a custom sensor such as `Mix/MIX` the `chip="mix"` series). Value always 1. Present on every endpoint, including `/metrics_layout` and `/metrics_compact` |
+
+To show a curve's input temperature, join on `chip` and `sensor`: `node_fancontrol_curve_source{curve="CPU",chip="amdcpu_0",sensor="temp3"}` says the curve CPU reads
+`node_hwmon_temp_celsius{chip="amdcpu_0",sensor="temp3"}`. Several curves can share one source (one row each). Mix and Sync curves, which have no temperature source, have no row. A curve hidden
+in FanControl has no row on the filtered endpoints. No row is exported either when the source series is itself filtered out (`ExcludeTypes`, `ExcludeIds`, hidden), since there is
+nothing to join to. Re-pointing a curve in FanControl changes the row, so the `/metrics_layout` id changes and a polling client refetches the layout.
+
 ### Compatibility and schema version (`freenode_`)
 
 These two metrics are the plugin's own and are on every endpoint, including `/metrics_compact` and `/metrics_layout`. A client reads them to check
@@ -117,7 +128,7 @@ that it understands the data before using it.
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `freenode_schema_version` | none | integer version of this contract (metric names, labels, units). Currently **1** |
+| `freenode_schema_version` | none | integer version of this contract (metric names, labels, units). Currently **2** (2: `/metrics_layout` keys gained the `label` label) |
 | `freenode_build_info` | `version`, `fancontrol_version`, `schema_version` | plugin version (the `Version` in the project file, currently 2.0.0), version of FanControl's library the plugin runs against, and the schema version again as a label. Always 1 |
 
 Rules: the schema version increases by one on every breaking change to metric names, types, labels or units (never on
@@ -125,7 +136,7 @@ additions that leave existing series unchanged). A client written for schema N s
 `freenode_schema_version` is not N. `fancontrol_version` is the version of FanControl's library, so FanControl 0.286 shows as `286.0.0`; it tells you which FanControl build the sensor ids come from, since ids
 and the internals the plugin reads can change between FanControl updates.
 
-Example client check: `freenode_schema_version == 1`.
+Example client check: `freenode_schema_version == 2`.
 
 ### hwmon (labels `chip`, `sensor`)
 
