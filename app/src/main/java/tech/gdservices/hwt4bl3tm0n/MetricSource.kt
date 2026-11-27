@@ -65,10 +65,13 @@ internal fun cpu(prev: CpuTimes?, cur: CpuTimes?): Metric {
 internal fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
     if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null)
     fun mbs(c: Long, p: Long) = ((c - p) * 512f / 1e6f / secs).coerceAtLeast(0f)
-    val r = mbs(cur[0], prev[0])
-    val w = mbs(cur[1], prev[1])
-    return Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
+    return disk(mbs(cur[0], prev[0]), mbs(cur[1], prev[1]))
 }
+
+/** DISK from rates the host measures itself: [bytesPerSec] is read, write. */
+internal fun diskRate(bytesPerSec: DoubleArray): Metric = disk((bytesPerSec[0] / 1e6).toFloat(), (bytesPerSec[1] / 1e6).toFloat())
+
+private fun disk(r: Float, w: Float) = Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
 
 internal fun net(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
     if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null)

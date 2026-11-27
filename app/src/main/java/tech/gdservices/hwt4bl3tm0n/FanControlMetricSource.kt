@@ -55,7 +55,8 @@ private val watchdog = ScheduledThreadPoolExecutor(1) { Thread(it, "fetch-watchd
 /** Totals of the node_exporter series the dashboard uses; a group missing from the text is null (memKb: empty). */
 internal class Prom(
     val cpu: CpuTimes?, val memKb: Map<String, Long>, val disk: LongArray?, val net: LongArray?,
-    val temps: Map<String, Float> = emptyMap(), val fans: Map<String, Float> = emptyMap(), // temps by chip, fans by label or "chip sensor" (Celsius, RPM)
+    val temps: Map<String, Float> = emptyMap(), val fans: Map<String, Float> = emptyMap(), // temps by chip (FanControl custom sensors, chip "mix", by "mix/" + label; each curve's source temperature by "curve/" + name), fans by label or "chip sensor" (Celsius, RPM)
+    val diskRate: DoubleArray? = null, // read, write bytes/s summed from the host's own per-second series; null = the host has none, use the counters in [disk]
 )
 
 private val PROM_LINE = Regex("""^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)""")
@@ -65,14 +66,17 @@ internal const val CPU = "node_cpu_seconds_total"
 internal const val MEM = "node_memory_"
 internal const val DISK_READ = "node_disk_read_bytes_total"
 internal const val DISK_WRITTEN = "node_disk_written_bytes_total"
+internal const val DISK_READ_RATE = "node_disk_read_bytes_per_second" // the host's own rates: its counters count whole megabytes, so their deltas read 0 most seconds
+internal const val DISK_WRITE_RATE = "node_disk_write_bytes_per_second"
 internal const val NET_RX = "node_network_receive_bytes_total"
 internal const val NET_TX = "node_network_transmit_bytes_total"
 internal const val TEMP = "node_hwmon_temp_celsius"
 internal const val FAN = "node_hwmon_fan_rpm"
+internal const val CURVE = "node_fancontrol_curve_source" // one row per FanControl curve: {curve, chip, sensor} names the temperature series that feeds it
 
 /** Value of [key] in a label set such as `chip="nvme",label="x"`; empty when absent. */
 private fun promLabel(labels: String, key: String): String = PROM_LABELS.getValue(key).find(labels)?.groupValues?.get(1) ?: ""
-private val PROM_LABELS = listOf("chip", "label", "sensor").associateWith { Regex("""\b$it="([^"]*)"""") }
+private val PROM_LABELS = listOf("chip", "label", "sensor", "curve").associateWith { Regex("""\b$it="([^"]*)"""") }
 private val CPU_MODES = listOf("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 
 /** [text] as a number, or null for NaN, Inf, negative and absurd values (the ceiling depends on the series [name]). */
@@ -87,27 +91,53 @@ private fun fanKey(labels: String) = promLabel(labels, "label").ifEmpty { "${pro
 /** Fan names of the raw [lines] in legend order (sorted, as promFans lists them). */
 internal fun rawFanKeys(lines: List<String>): List<String> = lines.mapNotNull { l -> PROM_LINE.find(l.trim())?.takeIf { it.groupValues[1] == FAN && promValue(FAN, it.groupValues[3]) != null }?.let { fanKey(it.groupValues[2]) } }.distinct().sorted()
 
+/** TEMP shows the temperature feeding each FanControl curve (named by the curve, [CURVE] rows) and every custom sensor (chip "mix"), curves first; with neither, the chip groups. A curve fed by a custom sensor repeats its value. */
+private const val MIX = "mix"
+private const val MIX_KEY = "mix/"
+private const val CURVE_KEY = "curve/"
+
+/** "chip/sensor" of the temperature series behind each TEMP line of the raw [lines], in legend order (as promTemps lists them); empty when TEMP falls back to the chip groups. */
+internal fun rawTempKeys(lines: List<String>): List<String> {
+    val temps = HashMap<String, String>() // chip/sensor -> legend name for the mix fallback
+    val curves = ArrayList<Pair<String, String>>() // curve name, chip/sensor
+    for (l in lines) {
+        val m = PROM_LINE.find(l.trim()) ?: continue
+        val labels = m.groupValues[2]
+        val src = promLabel(labels, "chip") + "/" + promLabel(labels, "sensor")
+        when (m.groupValues[1]) {
+            TEMP -> if (promValue(TEMP, m.groupValues[3]) != null) temps[src] = if (promLabel(labels, "chip") == MIX) fanKey(labels) else ""
+            CURVE -> curves.add(promLabel(labels, "curve") to src)
+        }
+    }
+    val byCurve = curves.filter { it.second in temps }.distinctBy { it.first }.sortedBy { it.first }.map { it.second }
+    return byCurve + temps.filterValues { it.isNotEmpty() }.entries.sortedBy { it.value }.map { it.key }
+}
+
 // muted tones, none of them a chart segment color, so a family-colored value is never mistaken for one a card uses
 private val FAMILY_COLORS = longArrayOf(0xFFB0BEC5, 0xFFA1887F, 0xFF80CBC4, 0xFFE6EE9C, 0xFFFFAB91, 0xFFBCAAA4, 0xFF9FA8DA, 0xFFC5E1A5)
 
-/** ARGB of the chart segment a raw line feeds, the same as on the cards; null when the line feeds none (MemTotal, MemAvailable). [fans] is rawFanKeys of the same lines. */
-internal fun rawColor(line: String, fans: List<String>): Long? = lineColor(line, fans, family = false)
+/** ARGB of the chart segment a raw line feeds, the same as on the cards; null when the line feeds none (MemTotal, MemAvailable). [fans] is rawFanKeys and [temps] rawTempKeys of the same lines. */
+internal fun rawColor(line: String, fans: List<String>, temps: List<String> = emptyList()): Long? = lineColor(line, fans, temps, family = false)
 
 /** Color of a raw line's value: its chart segment's ([rawColor]), else one per metric family (the name up to its third `_`, so node_hwmon_in_volts and node_hwmon_in_x share one); null for a line the parser drops. */
-internal fun rawValueColor(line: String, fans: List<String>): Long? = lineColor(line, fans, family = true)
+internal fun rawValueColor(line: String, fans: List<String>, temps: List<String> = emptyList()): Long? = lineColor(line, fans, temps, family = true)
 
-private fun lineColor(line: String, fans: List<String>, family: Boolean): Long? {
+private fun lineColor(line: String, fans: List<String>, temps: List<String>, family: Boolean): Long? {
     val m = PROM_LINE.find(line.trim()) ?: return null
     val name = m.groupValues[1]; val labels = m.groupValues[2]
     if (promValue(name, m.groupValues[3]) == null) return null // the parser drops this line, so it feeds no card
     val segment = when {
         name == CPU -> when (PROM_MODE.find(labels)?.groupValues?.get(1)) { "user", "nice" -> GREEN; "system", "irq", "softirq" -> RED; "iowait" -> ORANGE; else -> GREY }
         name.startsWith(MEM) -> when (name.removePrefix(MEM).removeSuffix("_bytes")) { "Buffers", "Cached" -> PURPLE; "Slab", "KernelStack", "PageTables" -> RED; "MemFree" -> GREY; else -> null }
-        name == DISK_READ -> CYAN
-        name == DISK_WRITTEN -> PINK
+        name == DISK_READ || name == DISK_READ_RATE -> CYAN
+        name == DISK_WRITTEN || name == DISK_WRITE_RATE -> PINK
         name == NET_RX -> YELLOW
         name == NET_TX -> MAGENTA
-        name == TEMP -> TEMP_NAMES.firstOrNull { inGroup(promLabel(labels, "chip"), it.first) }?.let { TEMP_COLORS.getValue(it.second) }
+        name == TEMP -> temps.indexOf(promLabel(labels, "chip") + "/" + promLabel(labels, "sensor")).let { i ->
+            if (i >= 0) TEMP_CYCLE[i % TEMP_CYCLE.size]
+            else if (temps.isNotEmpty()) null // curves or custom sensors present: the other temperatures feed no card
+            else TEMP_NAMES.firstOrNull { inGroup(promLabel(labels, "chip"), it.first) }?.let { TEMP_COLORS.getValue(it.second) }
+        }
         name == FAN -> FAN_COLORS[fans.indexOf(fanKey(labels)).coerceAtLeast(0) % FAN_COLORS.size]
         else -> null
     }
@@ -120,6 +150,8 @@ internal fun parseProm(text: String): Prom {
     val cpu = HashMap<String, Double>()
     val mem = HashMap<String, Long>()
     val temps = HashMap<String, Float>(); val fans = HashMap<String, Float>()
+    val bySensor = HashMap<String, Float>(); val curves = ArrayList<Pair<String, String>>() // temperature per chip/sensor; curve name to its source's chip/sensor
+    var readRate: Double? = null; var writeRate: Double? = null
     var read: Double? = null; var written: Double? = null; var rx: Double? = null; var tx: Double? = null
     for (line in text.lineSequence()) {
         val m = PROM_LINE.find(line.trim()) ?: continue // also skips blanks and # comments
@@ -134,10 +166,17 @@ internal fun parseProm(text: String): Prom {
                 mem[name.removePrefix(MEM).removeSuffix("_bytes")] = (v / 1024).toLong()
             name == DISK_READ -> read = (read ?: 0.0) + v
             name == DISK_WRITTEN -> written = (written ?: 0.0) + v
+            name == CURVE -> curves.add(promLabel(labels, "curve") to promLabel(labels, "chip") + "/" + promLabel(labels, "sensor"))
+            name == DISK_READ_RATE -> readRate = (readRate ?: 0.0) + v
+            name == DISK_WRITE_RATE -> writeRate = (writeRate ?: 0.0) + v
             name == NET_RX -> rx = (rx ?: 0.0) + v
             name == NET_TX -> tx = (tx ?: 0.0) + v
             chip.isNotEmpty() -> {
-                if (name == TEMP) temps[chip] = maxOf(temps[chip] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
+                if (name == TEMP) {
+                    val k = if (chip == MIX) MIX_KEY + fanKey(labels) else chip
+                    temps[k] = maxOf(temps[k] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
+                    bySensor[chip + "/" + promLabel(labels, "sensor")] = v.toFloat()
+                }
                 else {
                     val key = fanKey(labels)
                     fans[key] = maxOf(fans[key] ?: v.toFloat(), v.toFloat())
@@ -145,6 +184,7 @@ internal fun parseProm(text: String): Prom {
             }
         }
     }
+    for ((curve, src) in curves) bySensor[src]?.let { temps[CURVE_KEY + curve] = maxOf(temps[CURVE_KEY + curve] ?: it, it) }
     fun j(k: String) = ((cpu[k] ?: 0.0) * 100).roundToLong()
     return Prom(
         cpu = if (cpu.isEmpty()) null else CpuTimes(
@@ -155,6 +195,7 @@ internal fun parseProm(text: String): Prom {
         disk = if (read == null && written == null) null else longArrayOf(((read ?: 0.0) / 512).toLong(), ((written ?: 0.0) / 512).toLong()),
         net = if (rx == null && tx == null) null else longArrayOf((rx ?: 0.0).toLong(), (tx ?: 0.0).toLong()),
         temps = temps, fans = fans,
+        diskRate = if (readRate == null && writeRate == null) null else doubleArrayOf(readRate ?: 0.0, writeRate ?: 0.0),
     )
 }
 
@@ -206,20 +247,24 @@ internal fun promMem(kb: Map<String, Long>): Metric {
 internal val TEMP_NAMES = listOf("coretemp|amdcpu|intelcpu" to "CPU", "acpitz|lpc" to "Chip", "amdgpu|nvidia|radeon|nouveau|gpu|adlx" to "GPU", "nvme|ahci|hdd|ssd" to "Disk")
 private fun inGroup(chip: String, chips: String) = chips.split('|').any { chip.startsWith(it) }
 private val TEMP_COLORS = mapOf("CPU" to RED, "Chip" to ORANGE, "GPU" to GREEN, "Disk" to CYAN)
+private val TEMP_CYCLE = listOf(RED, ORANGE, GREEN, CYAN, PURPLE, YELLOW, PINK, BLUE)
 private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 
-/** TEMP: the big number is the hottest sensor; every sensor group is its own unstacked line. Null when no sensor. */
+/** TEMP: the big number is the hottest sensor; every curve's source and every custom sensor (else every chip group) is its own unstacked line. Null when no sensor. */
 internal fun promTemps(t: Map<String, Float>): Metric {
+    val mix = t.filterKeys { it.startsWith(CURVE_KEY) }.toSortedMap().entries.toList() + t.filterKeys { it.startsWith(MIX_KEY) }.toSortedMap().entries
+    if (mix.isNotEmpty()) return Metric("temp", "TEMP", mix.maxOf { it.value }, " C", 100f, bar = false, stacked = false, axisStart = 100f,
+        segments = mix.mapIndexed { i, e -> Segment(e.key.substringAfter('/'), e.value, TEMP_CYCLE[i % TEMP_CYCLE.size]) })
     val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { inGroup(it, chips) }.values.maxOrNull()?.let { name to it } }
     val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
     return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, axisStart = 100f, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
 }
 
-/** FAN: the big number is the fastest fan; every fan is its own unstacked line, the first 3 by key are listed. Null when no fan. */
+/** FAN: the big number is the fastest fan; every fan is its own unstacked line and legend entry, sorted by key. Null when no fan. */
 internal fun promFans(f: Map<String, Float>): Metric {
     val fans = f.toSortedMap().entries
     val top = f.values.maxOrNull() ?: return Metric("fan", "FAN", null, " RPM", null)
-    return Metric("fan", "FAN", top, " RPM", null, stacked = false, axisStart = 1500f, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], legend = i < 3) })
+    return Metric("fan", "FAN", top, " RPM", null, stacked = false, axisStart = 1500f, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size]) })
 }
 
 private fun unreadable(off: Boolean = false) = listOf(
@@ -377,7 +422,7 @@ class FanControlMetricSource(
                 answered = true; fails = 0
                 val p = prev
                 val secs = (t - prevT) / 1000f
-                emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
+                emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), cur.diskRate?.let(::diskRate) ?: diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))
                 prev = cur; prevT = t
                 // /metrics_full: asked once per host (answering 200 puts the full page in the tap cycle), then only while that page is on screen: at once, then every FULL_EVERY polls
                 val on = want

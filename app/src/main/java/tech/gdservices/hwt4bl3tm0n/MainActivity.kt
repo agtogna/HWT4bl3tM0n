@@ -255,20 +255,21 @@ sys = Δ($CPU{mode="system"} + $CPU{mode="irq"} + $CPU{mode="softirq"}) / Δtota
 iow = Δ$CPU{mode="iowait"} / Δtotal
 total = sum of $CPU over all modes""",
     "mem" to "MEM = (${MEM}MemTotal_bytes - ${MEM}MemAvailable_bytes) / ${MEM}MemTotal_bytes",
-    "disk" to "DISK = Δ($DISK_READ + $DISK_WRITTEN) / Δt",
+    "disk" to "DISK = $DISK_READ_RATE + $DISK_WRITE_RATE\n(no rate series: Δ($DISK_READ + $DISK_WRITTEN) / Δt)",
     "net" to "NET = Δ($NET_RX + $NET_TX) / Δt",
-    "temp" to "TEMP = max of " + TEMP_NAMES.joinToString(", ") { (chips, name) -> """$TEMP{chip="${chips.replace("|", "\"|\"")}"} ($name)""" },
+    "temp" to "TEMP = max of the temperature behind each FanControl curve ($CURVE{curve,chip,sensor} -> $TEMP{chip,sensor}), one line per curve, plus the custom sensors $TEMP{chip=\"mix\"}; without either max of " + TEMP_NAMES.joinToString(", ") { (chips, name) -> """$TEMP{chip="${chips.replace("|", "\"|\"")}"} ($name)""" },
     "fan" to "FAN = max of $FAN over all fans",
 )
 
 /** The raw lines with each value in the color of the chart segment it feeds. */
 private fun rawText(lines: List<String>) = buildAnnotatedString {
     val fans = rawFanKeys(lines)
+    val temps = rawTempKeys(lines)
     lines.forEachIndexed { i, l ->
         if (i > 0) append('\n')
         val cut = l.lastIndexOf(' ') + 1 // the value follows the last space
         append(l, 0, cut)
-        val c = rawValueColor(l, fans)?.let { Color(it) }?.let { c -> if (c.luminance() < 0.1f) LabelColor else c }
+        val c = rawValueColor(l, fans, temps)?.let { Color(it) }?.let { c -> if (c.luminance() < 0.1f) LabelColor else c }
         if (c == null) append(l.substring(cut)) else withStyle(SpanStyle(color = c)) { append(l.substring(cut)) }
     }
 }
@@ -344,18 +345,22 @@ private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boole
             }
             Column { // legend and max lines sit together, without the card's spacing
                 // vertical slice: too narrow for side-by-side items, so one per line
-                @Composable fun Legend(items: @Composable (Modifier) -> Unit) =
-                    if (stack) Column(Modifier.fillMaxWidth()) { items(Modifier.fillMaxWidth()) } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { items(Modifier.weight(1f)) }
-                Legend { w ->
-                    m.segments.filter { it.legend }.forEach {
-                        Text("${it.name} ${fmt(it.value, m.unit)}", w, Color(it.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // more than 3 items (4 temps, many fans) wrap into rows of 3, the last row padded so the columns line up
+                @Composable fun Legend(items: List<@Composable (Modifier) -> Unit>) {
+                    if (stack) Column(Modifier.fillMaxWidth()) { items.forEach { it(Modifier.fillMaxWidth()) } }
+                    else {
+                        val per = if (items.size <= 3) maxOf(items.size, 1) else 3
+                        items.chunked(per).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) }; repeat(per - row.size) { Spacer(Modifier.weight(1f)) } }
+                        }
                     }
                 }
-                if (m.id == "disk" || m.id == "net") Legend { w ->
-                    card.segs.filter { it.legend }.forEach {
-                        Text("max ${it.name} ${fmt(card.peaks[it.name] ?: 0f, m.unit)}", w, Color(it.color).copy(alpha = 0.75f), if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+                Legend(m.segments.filter { it.legend }.map { s -> { w ->
+                    Text("${s.name} ${fmt(s.value, m.unit)}", w, Color(s.color).let { c -> if (c.luminance() < 0.1f) LabelColor else c }, if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } })
+                if (m.id == "disk" || m.id == "net") Legend(card.segs.filter { it.legend }.map { s -> { w ->
+                    Text("max ${s.name} ${fmt(card.peaks[s.name] ?: 0f, m.unit)}", w, Color(s.color).copy(alpha = 0.75f), if (compact) 14.sp else 18.sp, fontFamily = Pixel, lineHeight = if (compact) 16.sp else 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } })
             }
         } }
         @Composable fun Plot(m2: Modifier) = if (mode == Mode.GRAFANA || slices) GrafanaChart(card, m2, labels = !slices) else Chart(card, old, filled = mode == Mode.FILLED, m2)

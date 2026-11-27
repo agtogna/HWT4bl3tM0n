@@ -157,18 +157,48 @@ class HostileInputTest {
         org.junit.Assert.assertEquals(70f, g.value!!, 0f)
         org.junit.Assert.assertEquals(listOf("CPU", "Chip", "GPU", "Disk"), g.segments.filter { it.legend }.map { it.name })
     }
+    @org.junit.Test fun diskUsesTheHostsPerSecondSeriesSummedOverDrives() {
+        val p = parseProm("node_disk_read_bytes_per_second{device=\"a\"} 1000000\nnode_disk_read_bytes_per_second{device=\"b\"} 500000\nnode_disk_write_bytes_per_second{device=\"a\"} 250000\n")
+        val m = diskRate(p.diskRate!!)
+        org.junit.Assert.assertEquals(1.75f, m.value!!, 1e-6f)
+        org.junit.Assert.assertEquals(listOf(1.5f, 0.25f), m.segments.map { it.value })
+        org.junit.Assert.assertNull(parseProm("node_disk_read_bytes_total{device=\"a\"} 5\n").diskRate)
+    }
+    @org.junit.Test fun tempsFromCustomSensorsReplaceTheChipGroups() {
+        val p = parseProm("""node_hwmon_temp_celsius{chip="mix",sensor="mix",label="MIX"} 42.75
+node_hwmon_temp_celsius{chip="mix",sensor="motherboard",label="Motherboard"} 43
+node_hwmon_temp_celsius{chip="nvme_2",sensor="temp12",label="Critical Temperature"} 85
+""")
+        val m = promTemps(p.temps)
+        org.junit.Assert.assertEquals(listOf("MIX", "Motherboard"), m.segments.map { it.name })
+        org.junit.Assert.assertEquals(43f, m.value!!, 0f)
+        org.junit.Assert.assertEquals(listOf("mix/mix", "mix/motherboard"), rawTempKeys(listOf("node_hwmon_temp_celsius{chip=\"mix\",sensor=\"mix\",label=\"MIX\"} 1", "node_hwmon_temp_celsius{chip=\"mix\",sensor=\"motherboard\",label=\"Motherboard\"} 1")))
+    }
+    @org.junit.Test fun tempsFollowTheCurvesSources() {
+        val text = listOf("node_hwmon_temp_celsius{chip=\"amdcpu_0\",sensor=\"temp3\",label=\"Core\"} 41", "node_hwmon_temp_celsius{chip=\"mix\",sensor=\"hotspots\",label=\"Hotspots\"} 44",
+            "node_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp12\",label=\"Critical Temperature\"} 85",
+            "node_fancontrol_curve_source{curve=\"Mix\",chip=\"mix\",sensor=\"hotspots\"} 1", "node_fancontrol_curve_source{curve=\"CPU\",chip=\"amdcpu_0\",sensor=\"temp3\"} 1",
+            "node_fancontrol_curve_source{curve=\"Gone\",chip=\"nope\",sensor=\"x\"} 1")
+        val m = promTemps(parseProm(text.joinToString("\n")).temps)
+        org.junit.Assert.assertEquals(listOf("CPU", "Mix", "Hotspots"), m.segments.map { it.name }); org.junit.Assert.assertEquals(listOf(41f, 44f, 44f), m.segments.map { it.value })
+        org.junit.Assert.assertEquals(44f, m.value!!, 0f)
+        val keys = rawTempKeys(text)
+        org.junit.Assert.assertEquals(listOf("amdcpu_0/temp3", "mix/hotspots", "mix/hotspots"), keys)
+        org.junit.Assert.assertEquals(m.segments[1].color, rawColor(text[1], emptyList(), keys))
+        org.junit.Assert.assertNull(rawColor(text[2], emptyList(), keys)) // a temperature no curve uses feeds no card
+    }
     @org.junit.Test fun tempsEveryGroupIsAnUnstackedChartLine() {
         val m = promTemps(mapOf("coretemp" to 45f, "nvme" to 35f))
         org.junit.Assert.assertFalse(m.stacked)
         org.junit.Assert.assertEquals(listOf(45f, 35f), m.segments.filter { it.chart }.map { it.value })
     }
-    @org.junit.Test fun fansEveryFanIsChartedLegendCapsAtThreeAndEmptyIsNull() {
+    @org.junit.Test fun fansEveryFanIsChartedAndListedAndEmptyIsNull() {
         val m = promFans(mapOf("a" to 100f, "b" to 300f))
         org.junit.Assert.assertEquals(300f, m.value!!, 0f); org.junit.Assert.assertNull(m.max)
         org.junit.Assert.assertEquals(" RPM", m.unit); org.junit.Assert.assertFalse(m.stacked)
         org.junit.Assert.assertEquals(listOf(100f, 300f), m.segments.filter { it.chart }.map { it.value })
         val six = promFans(('a'..'f').associate { "$it" to if (it == 'f') 900f else 10f })
-        org.junit.Assert.assertEquals(3, six.segments.count { it.legend }); org.junit.Assert.assertEquals(6, six.segments.count { it.chart })
+        org.junit.Assert.assertEquals(6, six.segments.count { it.legend }); org.junit.Assert.assertEquals(6, six.segments.count { it.chart })
         org.junit.Assert.assertEquals(900f, six.value!!, 0f)
         org.junit.Assert.assertNull(promFans(emptyMap()).value); org.junit.Assert.assertNull(promTemps(emptyMap()).value)
     }
