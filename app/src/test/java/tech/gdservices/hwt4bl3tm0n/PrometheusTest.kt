@@ -269,6 +269,32 @@ class RawColorTest {
         assertTrue(src.raw.value.isNotEmpty())
     }
 
+    @Test fun onlyAHostOnOneOfOurSubnetsIsWorthAProbe() {
+        val own = listOf("192.168.1.10", "10.0.0.5")
+        assertTrue(onSameNet(own, "http://192.168.1.77:9117/metrics")); assertTrue(onSameNet(own, "http://10.0.0.200:9117/metrics"))
+        org.junit.Assert.assertFalse(onSameNet(own, "http://192.168.2.77:9117/metrics")); org.junit.Assert.assertFalse(onSameNet(own, "http://pc.local:9117/metrics")); org.junit.Assert.assertFalse(onSameNet(emptyList(), "http://192.168.1.77:9117/metrics"))
+    }
+
+    // real time (about 3 s), like the drop test above
+    @Test fun theRememberedHostIsAskedFirstAndAloneWhenItAnswers() = runBlocking {
+        val cpu = "node_cpu_seconds_total{cpu=\"total\",mode=\"user\"} 4\n"
+        val calls = java.util.Collections.synchronizedList(ArrayList<String>()); val found = ArrayList<String>()
+        val src = FanControlMetricSource(now = { System.nanoTime() / 1_000_000 }, remembered = "http://192.168.1.50:9117/metrics", onFound = { found += it }, ownIps = { listOf("192.168.1.10") },
+            get = { u, _, _ -> calls += u; if (u == "http://192.168.1.50:9117/metrics") cpu else null })
+        src.metrics().take(1).toList()
+        assertTrue(calls.all { it.startsWith("http://192.168.1.50:9117") })
+        assertTrue(found.isEmpty()) // it was the remembered one already
+    }
+    @Test fun aRememberedHostOnAnotherNetworkIsSkippedAndTheNewOneIsRemembered() = runBlocking {
+        val cpu = "node_cpu_seconds_total{cpu=\"total\",mode=\"user\"} 4\n"
+        val calls = java.util.Collections.synchronizedList(ArrayList<String>()); val found = ArrayList<String>()
+        val src = FanControlMetricSource(now = { System.nanoTime() / 1_000_000 }, remembered = "http://10.9.9.9:9117/metrics", onFound = { found += it }, ownIps = { listOf("192.168.1.10") },
+            get = { u, _, _ -> calls += u; if (u == "http://192.168.1.77:9117/metrics") cpu else null })
+        src.metrics().take(2).toList()
+        assertTrue(calls.none { it.startsWith("http://10.9.9.9") })
+        assertEquals(listOf("http://192.168.1.77:9117/metrics"), found)
+    }
+
     @Test fun fanControlPluginSample() {
         val p = parseProm("""
             node_cpu_seconds_total{cpu="total",mode="user"} 4

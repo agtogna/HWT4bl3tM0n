@@ -34,9 +34,10 @@ private const val PORT = 9117 // the FanControl plugin (METRICS_SCHEMA.md); the 
 private const val SCAN_CONCURRENCY = 64
 private const val MAX_BACKOFF_MS = 30_000L
 private const val SCAN_GIVE_UP_MS = 60_000L
+private const val REMEMBERED_MS = 1000L // the remembered host's time to answer before the scan starts
 private const val STALE_FAILS = 3 // failed polls (about 7 s with backoff) before a remembered address that has not answered since the flow started is scanned for again
 private const val MAX_RAW_LINE = 200 // chars; a junk host must not make the data view lay out one huge line every second
-private const val MAX_RAW_LINES = 60 // the data view shows the body as is; real output is about 35 lines
+private const val MAX_RAW_LINES = 150 // the data view shows the body as is; the FanControl plugin's /metrics_compact has about 100 series
 private const val MAX_BODY_CHARS = 1 shl 16 // real output is a few KB; 64 scan probes at once must not be able to fill the heap
 private const val MAX_FULL_CHARS = 1 shl 18 // /metrics_full lists every sensor, about 4x /metrics
 private const val MAX_FULL_LINES = 2000 // the full page scrolls; lines beyond this are cut
@@ -279,6 +280,12 @@ internal fun scanTargets(own: List<String>): List<String> = own.flatMap { ip ->
     (1..254).map { "$net.$it" }.filter { it != ip }
 }.distinct()
 
+/** True when [url]'s host is an IPv4 address on the /24 of one of [own], the only networks the scan covers: a remembered host elsewhere is not worth a probe. */
+internal fun onSameNet(own: List<String>, url: String): Boolean {
+    val host = url.substringAfter("://").substringBefore('/').substringBefore(':')
+    return Regex("""\d{1,3}(\.\d{1,3}){3}""").matches(host) && own.any { it.substringBeforeLast('.') == host.substringBeforeLast('.') }
+}
+
 /** Wait before the next poll or scan after [fails] consecutive failures: INTERVAL_S doubling up to MAX_BACKOFF_MS. */
 internal fun backoffMs(fails: Int): Long {
     val base = (INTERVAL_S * 1000).toLong()
@@ -319,6 +326,9 @@ class FanControlMetricSource(
     url: String? = null,
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val get: (String, Boolean, Int) -> String? = ::httpGet,
+    remembered: String? = null, // the last /metrics url that answered, from an earlier run: a scan asks it first when it is on one of this network's /24s
+    private val onFound: (String) -> Unit = {}, // called with each url that answers and differs from the last one, to remember it
+    private val ownIps: () -> List<String> = ::ownSiteLocalIps,
 ) : MetricSource {
 
     private val _raw = MutableStateFlow(emptyList<String>())
@@ -329,6 +339,7 @@ class FanControlMetricSource(
     override fun wantFull(on: Boolean) { want = on }
     private val pinned = url
     @Volatile private var found = url
+    private var lastFound = remembered
     private var layout: Framed? = null // the /metrics_layout of the host being polled; null = fetch it
     private var plainLeft = 0 // polls still on plain /metrics after /metrics_layout or /metrics_compact failed
 
@@ -360,13 +371,19 @@ class FanControlMetricSource(
 
     private fun fullLines(body: String) = body.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.take(MAX_FULL_LINES).map { it.take(MAX_RAW_LINE) }.toList()
 
-    /** First host answering with node_cpu_seconds_total. The probes run in a detached scope: blocking ones still in flight after a winner finish alone (watchdog-bounded) instead of delaying the return. */
+    /** The remembered host if it answers within [REMEMBERED_MS] and is on this network, else the first host answering with node_cpu_seconds_total. The probes run in a detached scope: blocking ones still in flight after a winner finish alone (watchdog-bounded) instead of delaying the return. */
     private suspend fun scan(): String? {
         val hit = CompletableDeferred<String?>()
         val sem = Semaphore(SCAN_CONCURRENCY)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val jobs = runCatching { scanTargets(ownSiteLocalIps()) }.getOrDefault(emptyList()).map { ip ->
+            val own = runCatching { ownIps() }.getOrDefault(emptyList())
+            lastFound?.takeIf { onSameNet(own, it) }?.let { u -> // asked alone for up to REMEMBERED_MS, then the scan starts (a probe still running ends by its own watchdog)
+                val ok = CompletableDeferred<Boolean>()
+                scope.launch { ok.complete(fetch(u)?.cpu != null) }
+                if (withTimeoutOrNull(REMEMBERED_MS) { ok.await() } == true) return u
+            }
+            val jobs = scanTargets(own).map { ip ->
                 scope.launch { sem.withPermit {
                     val u = "http://$ip:$PORT/metrics"
                     if (!hit.isCompleted && fetch(u)?.cpu != null) hit.complete(u)
@@ -420,6 +437,7 @@ class FanControlMetricSource(
                     continue
                 }
                 answered = true; fails = 0
+                if (base != lastFound) { lastFound = base; onFound(base) }
                 val p = prev
                 val secs = (t - prevT) / 1000f
                 emit(listOf(cpu(p?.cpu, cur.cpu), promMem(cur.memKb), cur.diskRate?.let(::diskRate) ?: diskIo(p?.disk, cur.disk, secs), net(p?.net, cur.net, secs), promTemps(cur.temps), promFans(cur.fans)))

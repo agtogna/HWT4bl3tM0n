@@ -128,7 +128,10 @@ private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA, FULL }
 
 class MainActivity : ComponentActivity() {
     private val vm: DashboardViewModel by viewModels {
-        viewModelFactory { initializer { DashboardViewModel(FanControlMetricSource(), CardStore(File(filesDir, "cards.bin"))) } }
+        viewModelFactory { initializer {
+            val prefs = getSharedPreferences("dashboard", MODE_PRIVATE)
+            DashboardViewModel(FanControlMetricSource(remembered = prefs.getString("last_host", null), onFound = { prefs.edit().putString("last_host", it).apply() }), CardStore(File(filesDir, "cards.bin")))
+        } }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
