@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -30,6 +32,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+}
+
+// Release only: no Intrinsics null checks on parameters and calls (the app has no public API), they cost in the per-sample draw loops.
+tasks.withType<KotlinCompile>().configureEach {
+    if (name.contains("Release")) compilerOptions.freeCompilerArgs.addAll("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
 }
 
 // Copy the debug APK under the project name after assembly; the original stays so installDebug still finds it.
