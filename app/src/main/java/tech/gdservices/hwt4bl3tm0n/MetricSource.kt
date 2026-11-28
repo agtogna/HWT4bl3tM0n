@@ -22,6 +22,7 @@ data class Metric(
     val bar: Boolean = max != null, // stacked share bar; only meaningful when the segments sum to max
     val stacked: Boolean = true, // false: every chart segment is its own line from zero, not stacked on the previous
     val axisStart: Float? = null,
+    val meter: Boolean = false, // no fixed max: the card still shows a bar of the current stacked values against the chart's axis maximum (DISK, NET)
 )
 
 /** Swap this to feed the dashboard from somewhere else (remote host, etc.). */
@@ -63,7 +64,7 @@ internal fun cpu(prev: CpuTimes?, cur: CpuTimes?): Metric {
 }
 
 internal fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
-    if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null)
+    if (prev == null || cur == null || secs <= 0f) return Metric("disk", "DISK", null, " MB/s", null, meter = true)
     fun mbs(c: Long, p: Long) = ((c - p) * 512f / 1e6f / secs).coerceAtLeast(0f)
     return disk(mbs(cur[0], prev[0]), mbs(cur[1], prev[1]))
 }
@@ -71,12 +72,12 @@ internal fun diskIo(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
 /** DISK from rates the host measures itself: [bytesPerSec] is read, write. */
 internal fun diskRate(bytesPerSec: DoubleArray): Metric = disk((bytesPerSec[0] / 1e6).toFloat(), (bytesPerSec[1] / 1e6).toFloat())
 
-private fun disk(r: Float, w: Float) = Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)))
+private fun disk(r: Float, w: Float) = Metric("disk", "DISK", r + w, " MB/s", null, listOf(Segment("read", r, CYAN), Segment("write", w, PINK)), meter = true)
 
 internal fun net(prev: LongArray?, cur: LongArray?, secs: Float): Metric {
-    if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null)
+    if (prev == null || cur == null || secs <= 0f) return Metric("net", "NET", null, " KB/s", null, meter = true)
     fun kbs(c: Long, p: Long) = ((c - p) / 1000f / secs).coerceAtLeast(0f)
     val d = kbs(cur[0], prev[0])
     val u = kbs(cur[1], prev[1])
-    return Metric("net", "NET", d + u, " KB/s", null, listOf(Segment("down", d, YELLOW), Segment("up", u, MAGENTA)))
+    return Metric("net", "NET", d + u, " KB/s", null, listOf(Segment("down", d, YELLOW), Segment("up", u, MAGENTA)), meter = true)
 }

@@ -97,21 +97,28 @@ private const val MIX = "mix"
 private const val MIX_KEY = "mix/"
 private const val CURVE_KEY = "curve/"
 
+private const val MAX_LEGEND = 12 // legend entries per card (4 rows of 3); more series are charted but not listed, so a junk host cannot make the info block, and its saved height, huge
+
+/** True for a hardware sensor's own limits (LibreHardwareMonitor "Warning Temperature" / "Critical Temperature"): not a reading, so the chip groups skip them. Custom sensors (chip "mix") carry user names and are exempt. */
+private fun isThreshold(labels: String) = promLabel(labels, "label").let { it.contains("warning", true) || it.contains("critical", true) }
+
 /** "chip/sensor" of the temperature series behind each TEMP line of the raw [lines], in legend order (as promTemps lists them); empty when TEMP falls back to the chip groups. */
 internal fun rawTempKeys(lines: List<String>): List<String> {
-    val temps = HashMap<String, String>() // chip/sensor -> legend name for the mix fallback
+    val seen = HashSet<String>() // chip/sensor of every valid temperature, a curve may use any
+    val mix = ArrayList<Pair<String, String>>() // custom sensor legend name, chip/sensor
     val curves = ArrayList<Pair<String, String>>() // curve name, chip/sensor
     for (l in lines) {
         val m = PROM_LINE.find(l.trim()) ?: continue
         val labels = m.groupValues[2]
         val src = promLabel(labels, "chip") + "/" + promLabel(labels, "sensor")
         when (m.groupValues[1]) {
-            TEMP -> if (promValue(TEMP, m.groupValues[3]) != null) temps[src] = if (promLabel(labels, "chip") == MIX) fanKey(labels) else ""
+            TEMP -> if (promValue(TEMP, m.groupValues[3]) != null) { seen.add(src); if (promLabel(labels, "chip") == MIX) mix.add(fanKey(labels) to src) }
             CURVE -> curves.add(promLabel(labels, "curve") to src)
         }
     }
-    val byCurve = curves.filter { it.second in temps }.distinctBy { it.first }.sortedBy { it.first }.map { it.second }
-    return byCurve + temps.filterValues { it.isNotEmpty() }.entries.sortedBy { it.value }.map { it.key }
+    // one entry per name, like promTemps, which merges equal names: the entry counts must match or the colors shift; ties go by source so the order is fixed
+    fun order(l: List<Pair<String, String>>) = l.sortedWith(compareBy({ it.first }, { it.second })).distinctBy { it.first }.map { it.second }
+    return order(curves.filter { it.second in seen }) + order(mix)
 }
 
 // muted tones, none of them a chart segment color, so a family-colored value is never mistaken for one a card uses
@@ -136,7 +143,7 @@ private fun lineColor(line: String, fans: List<String>, temps: List<String>, fam
         name == NET_TX -> MAGENTA
         name == TEMP -> temps.indexOf(promLabel(labels, "chip") + "/" + promLabel(labels, "sensor")).let { i ->
             if (i >= 0) TEMP_CYCLE[i % TEMP_CYCLE.size]
-            else if (temps.isNotEmpty()) null // curves or custom sensors present: the other temperatures feed no card
+            else if (temps.isNotEmpty() || (promLabel(labels, "chip") != MIX && isThreshold(labels))) null // curves or custom sensors present, or a drive limit: the other temperatures feed no card
             else TEMP_NAMES.firstOrNull { inGroup(promLabel(labels, "chip"), it.first) }?.let { TEMP_COLORS.getValue(it.second) }
         }
         name == FAN -> FAN_COLORS[fans.indexOf(fanKey(labels)).coerceAtLeast(0) % FAN_COLORS.size]
@@ -174,9 +181,11 @@ internal fun parseProm(text: String): Prom {
             name == NET_TX -> tx = (tx ?: 0.0) + v
             chip.isNotEmpty() -> {
                 if (name == TEMP) {
-                    val k = if (chip == MIX) MIX_KEY + fanKey(labels) else chip
-                    temps[k] = maxOf(temps[k] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
                     bySensor[chip + "/" + promLabel(labels, "sensor")] = v.toFloat()
+                    if (chip == MIX || !isThreshold(labels)) { // the chip groups must not read a drive's warning or critical limit as its temperature; a custom sensor is named by the user, whatever the name
+                        val k = if (chip == MIX) MIX_KEY + fanKey(labels) else chip
+                        temps[k] = maxOf(temps[k] ?: v.toFloat(), v.toFloat()) // two drives on one chip name: keep the hotter
+                    }
                 }
                 else {
                     val key = fanKey(labels)
@@ -254,23 +263,24 @@ private val FAN_COLORS = listOf(BLUE, GREEN, CYAN, PINK, YELLOW)
 /** TEMP: the big number is the hottest sensor; every curve's source and every custom sensor (else every chip group) is its own unstacked line. Null when no sensor. */
 internal fun promTemps(t: Map<String, Float>): Metric {
     val mix = t.filterKeys { it.startsWith(CURVE_KEY) }.toSortedMap().entries.toList() + t.filterKeys { it.startsWith(MIX_KEY) }.toSortedMap().entries
+    // names are cut for the legend only: two long curve names with one prefix stay two lines
     if (mix.isNotEmpty()) return Metric("temp", "TEMP", mix.maxOf { it.value }, " C", 100f, bar = false, stacked = false, axisStart = 100f,
-        segments = mix.mapIndexed { i, e -> Segment(e.key.substringAfter('/'), e.value, TEMP_CYCLE[i % TEMP_CYCLE.size]) })
+        segments = mix.mapIndexed { i, e -> Segment(e.key.substringAfter('/').take(24), e.value, TEMP_CYCLE[i % TEMP_CYCLE.size], legend = i < MAX_LEGEND) })
     val named = TEMP_NAMES.mapNotNull { (chips, name) -> t.filterKeys { inGroup(it, chips) }.values.maxOrNull()?.let { name to it } }
     val hot = named.maxOfOrNull { it.second } ?: return Metric("temp", "TEMP", null, " C", 100f, bar = false)
     return Metric("temp", "TEMP", hot, " C", 100f, bar = false, stacked = false, axisStart = 100f, segments = named.map { (n, v) -> Segment(n, v, TEMP_COLORS.getValue(n)) })
 }
 
-/** FAN: the big number is the fastest fan; every fan is its own unstacked line and legend entry, sorted by key. Null when no fan. */
+/** FAN: the big number is the fastest fan; every fan is its own unstacked line, the first [MAX_LEGEND] by key are listed. Null when no fan. */
 internal fun promFans(f: Map<String, Float>): Metric {
     val fans = f.toSortedMap().entries
     val top = f.values.maxOrNull() ?: return Metric("fan", "FAN", null, " RPM", null)
-    return Metric("fan", "FAN", top, " RPM", null, stacked = false, axisStart = 1500f, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size]) })
+    return Metric("fan", "FAN", top, " RPM", null, stacked = false, axisStart = 1500f, segments = fans.mapIndexed { i, e -> Segment(e.key, e.value, FAN_COLORS[i % FAN_COLORS.size], legend = i < MAX_LEGEND) })
 }
 
 private fun unreadable(off: Boolean = false) = listOf(
     Metric("cpu", "CPU", null, off = off), Metric("mem", "MEM", null, off = off),
-    Metric("disk", "DISK", null, " MB/s", null, off = off), Metric("net", "NET", null, " KB/s", null, off = off),
+    Metric("disk", "DISK", null, " MB/s", null, off = off, meter = true), Metric("net", "NET", null, " KB/s", null, off = off, meter = true),
     Metric("temp", "TEMP", null, " C", 100f, off = off), Metric("fan", "FAN", null, " RPM", null, off = off),
 )
 

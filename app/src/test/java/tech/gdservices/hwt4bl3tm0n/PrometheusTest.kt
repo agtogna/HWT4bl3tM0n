@@ -187,6 +187,42 @@ node_hwmon_temp_celsius{chip="nvme_2",sensor="temp12",label="Critical Temperatur
         org.junit.Assert.assertEquals(m.segments[1].color, rawColor(text[1], emptyList(), keys))
         org.junit.Assert.assertNull(rawColor(text[2], emptyList(), keys)) // a temperature no curve uses feeds no card
     }
+    @org.junit.Test fun driveLimitsAreNotTemperatures() {
+        val p = parseProm("node_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp1\",label=\"Temperature\"} 37\nnode_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp11\",label=\"Warning Temperature\"} 83\nnode_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp12\",label=\"Critical Temperature\"} 85\n")
+        org.junit.Assert.assertEquals(37f, promTemps(p.temps).value!!, 0f)
+        org.junit.Assert.assertNull(rawColor("node_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp12\",label=\"Critical Temperature\"} 85", emptyList()))
+        org.junit.Assert.assertEquals(CYAN, rawColor("node_hwmon_temp_celsius{chip=\"nvme_2\",sensor=\"temp1\",label=\"Temperature\"} 37", emptyList()))
+    }
+    @org.junit.Test fun duplicateNamesKeepTheColorIndexesAligned() {
+        val text = listOf("node_hwmon_temp_celsius{chip=\"mix\",sensor=\"b\",label=\"MIX\"} 50", "node_hwmon_temp_celsius{chip=\"mix\",sensor=\"a\",label=\"MIX\"} 40", "node_hwmon_temp_celsius{chip=\"mix\",sensor=\"z\",label=\"Zed\"} 45")
+        val m = promTemps(parseProm(text.joinToString("\n")).temps)
+        val keys = rawTempKeys(text)
+        org.junit.Assert.assertEquals(listOf("MIX", "Zed"), m.segments.map { it.name })
+        org.junit.Assert.assertEquals(m.segments.size, keys.size)
+        org.junit.Assert.assertEquals(m.segments[1].color, rawColor(text[2], emptyList(), keys))
+    }
+    @org.junit.Test fun onlyDiskAndNetAreMeters() {
+        org.junit.Assert.assertTrue(diskRate(doubleArrayOf(1.0, 1.0)).meter); org.junit.Assert.assertTrue(diskIo(null, null, 1f).meter)
+        org.junit.Assert.assertTrue(net(longArrayOf(0, 0), longArrayOf(1000, 1000), 1f).meter); org.junit.Assert.assertTrue(net(null, null, 1f).meter)
+        org.junit.Assert.assertFalse(promTemps(emptyMap()).meter); org.junit.Assert.assertFalse(promFans(emptyMap()).meter); org.junit.Assert.assertFalse(promMem(emptyMap()).meter)
+    }
+    @org.junit.Test fun customSensorsKeepUserNamesLikeCritical() {
+        val p = parseProm("node_hwmon_temp_celsius{chip=\"mix\",sensor=\"c\",label=\"Critical zone\"} 44\n")
+        org.junit.Assert.assertEquals(listOf("Critical zone"), promTemps(p.temps).segments.map { it.name })
+        org.junit.Assert.assertEquals(listOf("mix/c"), rawTempKeys(listOf("node_hwmon_temp_celsius{chip=\"mix\",sensor=\"c\",label=\"Critical zone\"} 44")))
+    }
+    @org.junit.Test fun longCurveNamesWithOnePrefixStayApart() {
+        val a = "p".repeat(30) + "a"; val b = "p".repeat(30) + "b"
+        val text = "node_hwmon_temp_celsius{chip=\"c\",sensor=\"s\"} 40\nnode_fancontrol_curve_source{curve=\"$a\",chip=\"c\",sensor=\"s\"} 1\nnode_fancontrol_curve_source{curve=\"$b\",chip=\"c\",sensor=\"s\"} 1\n"
+        org.junit.Assert.assertEquals(2, promTemps(parseProm(text).temps).segments.size)
+    }
+    @org.junit.Test fun legendAndCurveNamesAreBounded() {
+        val many = promFans((1..40).associate { "fan%02d".format(it) to 1f })
+        org.junit.Assert.assertEquals(40, many.segments.size); org.junit.Assert.assertEquals(12, many.segments.count { it.legend })
+        val long = "x".repeat(500)
+        val p = parseProm("node_hwmon_temp_celsius{chip=\"c\",sensor=\"s\"} 40\nnode_fancontrol_curve_source{curve=\"$long\",chip=\"c\",sensor=\"s\"} 1\n")
+        org.junit.Assert.assertEquals(24, promTemps(p.temps).segments.single().name.length)
+    }
     @org.junit.Test fun tempsEveryGroupIsAnUnstackedChartLine() {
         val m = promTemps(mapOf("coretemp" to 45f, "nvme" to 35f))
         org.junit.Assert.assertFalse(m.stacked)
