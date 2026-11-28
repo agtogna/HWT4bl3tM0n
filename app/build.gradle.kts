@@ -17,6 +17,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = appVersionName
+        resourceConfigurations += "en" // the Material/AndroidX strings of other languages are never shown
     }
     buildTypes {
         release {
