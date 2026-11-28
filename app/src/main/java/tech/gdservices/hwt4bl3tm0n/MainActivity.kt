@@ -40,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -192,7 +191,7 @@ private fun Dashboard(vm: DashboardViewModel) {
     val olds = shown.associate { it.metric.id to sweeps.getOrPut(it.metric.id) { OldSweep(it) }.update(it) }
     val outline = MaterialTheme.colorScheme.primary
     val cardShape = CardDefaults.shape
-    CompositionLocalProvider(LocalFrame provides rememberFrameTicker()) { Column(
+    Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             // the click that follows a long-press release is not a tap: it must not cycle the mode
             .clickable(remember { MutableInteractionSource() }, indication = null) { if (SystemClock.uptimeMillis() - dragEnd[0] > 150) mode = (mode.coerceAtMost(modes.lastIndex) + 1) % modes.size }
@@ -243,7 +242,7 @@ private fun Dashboard(vm: DashboardViewModel) {
                 } else Spacer(Modifier.weight(1f))
             }
         }
-    } }
+    }
 }
 
 // the formula behind each card's number, built from the series names the parser reads (FanControlMetricSource.kt) so it cannot drift; static, so only the values next to it recompose.

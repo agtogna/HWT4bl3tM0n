@@ -1,6 +1,5 @@
 package tech.gdservices.hwt4bl3tm0n
 
-import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,25 +7,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableLongState
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -38,16 +28,6 @@ private val Paper = Color(0xFF33FF66).copy(alpha = 0.12f)
 private const val GRID_COLS = 6
 private const val PAPER_COLS = 12
 private const val PAPER_ROWS = 4
-
-/** Frame time shared by all charts, ticking every vsync (a 30 fps throttle made the API 24 tablet's CPU/GPU clock down and janked 65% of frames); provide it once with [rememberFrameTicker] so there is a single vsync loop. */
-val LocalFrame = staticCompositionLocalOf<MutableLongState> { error("no frame ticker provided") }
-
-@Composable
-fun rememberFrameTicker(): MutableLongState {
-    val frame = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { frame.longValue = it } }
-    return frame
-}
 
 /** Smallest 1/2/5 x 10^k at or above v. */
 internal fun niceMax(v: Float): Float {
@@ -82,13 +62,16 @@ private class Lines(colors: List<Color>, filled: Boolean, stacked: Boolean, bg: 
     val glow = colors.map { it.copy(alpha = 0.25f) }
     val oldLine = line.map { it.copy(alpha = 0.3f) }
     val oldGlow = colors.map { it.copy(alpha = 0.08f) }
+    // the same as ARGB ints for the GPU draws
+    val fillA = fill.map { it.toArgb() }; val oldFillA = oldFill.map { it.toArgb() }
+    val glowA = glow.map { it.toArgb() }; val lineA = line.map { it.toArgb() }
+    val oldGlowA = oldGlow.map { it.toArgb() }; val oldLineA = oldLine.map { it.toArgb() }
 }
 
-/** Screen density, strokes and a reusable path. */
+/** Screen density and the reusable buffers of the GPU draws. */
 private class Pen(val d: Float) {
-    val line = Stroke(2.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val glow = Stroke(8f * d, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val path = Path()
+    val strokes = Strokes(d)
+    val strip = Strip()
 }
 
 /** Stack level j (running total up to the j-th chart segment) of slot i, NaN when unreadable or i is -1 (NaN, not null, so nothing boxes). */
@@ -107,8 +90,6 @@ internal fun Card.colorsKey() = segs.fold(0) { h, s -> if (s.chart) h * 31 + s.c
 
 private fun Card.fresh() = if (head == 0) SLOTS else head // fresh slots are 0 until this, the newest is one before
 
-internal fun Card.glide() = ((SystemClock.uptimeMillis() - t) / (INTERVAL_S * 1000).toFloat()).coerceIn(0f, 1f)
-
 private fun DrawScope.plotY(v: Float, yMax: Float, d: Float): Float {
     val top = MARGIN * d
     val bottom = size.height - top
@@ -117,56 +98,55 @@ private fun DrawScope.plotY(v: Float, yMax: Float, d: Float): Float {
 
 private fun DrawScope.stepX() = (size.width - 8f) / (SLOTS - 1)
 
-/** Fills every stack level over slots [from, until): runs of readable slots as one closed path. */
-private fun DrawScope.fillStack(card: Card, p: Pen, yMax: Float, from: Int, until: Int, colors: List<Color>) {
+/** Fills every stack level over slots [from, until): runs of readable slots as one GPU mesh. [colors] are ARGB. */
+private fun DrawScope.fillStack(card: Card, p: Pen, yMax: Float, from: Int, until: Int, colors: List<Int>) {
     val bottom = size.height - MARGIN * p.d
     val step = stepX()
     fun y(v: Float) = plotY(v, yMax, p.d)
     for (j in colors.indices.reversed()) {
-        p.path.rewind()
         var i = from
         while (i < until) {
             if (card.slots[i] == null) { i++; continue }
-            p.path.moveTo(4f + i * step, bottom)
-            var last = i
+            p.strip.clear()
             while (i < until) {
                 val v = card.level(i, j)
                 if (v.isNaN()) break
-                p.path.lineTo(4f + i * step, y(v))
-                last = i
+                p.strip.add(4f + i * step, y(v), bottom, colors[j])
                 i++
             }
-            p.path.lineTo(4f + last * step, bottom)
-            p.path.close()
+            p.strip.draw(this)
+            if (p.strip.n == 0) i++ // an unreadable level in a stored slot
         }
-        drawPath(p.path, colors[j])
     }
 }
 
-/** Strokes the outline of every stack level over slots [from, until): runs of readable slots as one path, glow then line. */
-private fun DrawScope.drawTraces(card: Card, p: Pen, yMax: Float, from: Int, until: Int, glow: List<Color>, line: List<Color>) {
+/** Strokes the outline of every stack level over slots [from, until): runs of readable slots as GPU lines, glow then line. [glow] and [line] are ARGB. */
+private fun DrawScope.drawTraces(card: Card, p: Pen, yMax: Float, from: Int, until: Int, glow: List<Int>, line: List<Int>, dim: Boolean = false) {
     val step = stepX()
+    val seg = p.strokes.seg
     fun y(v: Float) = plotY(v, yMax, p.d)
     for (j in line.indices.reversed()) {
-        p.path.rewind()
         var i = from
         while (i < until) {
             val v = card.level(i, j)
             if (v.isNaN()) { i++; continue }
-            val px = 4f + i * step
-            p.path.moveTo(px, y(v))
+            var px = 4f + i * step
+            var py = y(v)
+            var n = 0
             // a lone slot still gets a visible point
-            if (i + 1 >= until || card.level(i + 1, j).isNaN()) p.path.lineTo(px + 0.1f, y(v))
+            if (i + 1 >= until || card.level(i + 1, j).isNaN()) { seg[0] = px; seg[1] = py; seg[2] = px + 0.1f; seg[3] = py; n = 1 }
             i++
             while (i < until) {
                 val w = card.level(i, j)
                 if (w.isNaN()) break
-                p.path.lineTo(4f + i * step, y(w))
+                val x = 4f + i * step
+                val yy = y(w)
+                seg[4 * n] = px; seg[4 * n + 1] = py; seg[4 * n + 2] = x; seg[4 * n + 3] = yy
+                n++; px = x; py = yy
                 i++
             }
+            drawSegments(p.strokes, n, glow[j], line[j], dim)
         }
-        drawPath(p.path, glow[j], style = p.glow)
-        drawPath(p.path, line[j], style = p.line)
     }
 }
 
@@ -182,71 +162,28 @@ internal class OldSweep(first: Card) {
     }
 }
 
-/** Remembers what the head paths were built for; true when they must be rebuilt. */
-internal class HeadKey {
-    private var seq = -1L
-    private var yMax = Float.NaN
-    private var w = -1f
-    private var h = -1f
-    fun stale(seq: Long, yMax: Float, w: Float, h: Float): Boolean {
-        if (seq == this.seq && yMax == this.yMax && w == this.w && h == this.h) return false
-        this.seq = seq; this.yMax = yMax; this.w = w; this.h = h
-        return true
-    }
-}
-
-/** The newest segment's paths per level, rebuilt once per sample: unchanged between samples, so the GPU path cache hits and a frame only moves a clip. */
-internal class HeadCache(n: Int) {
-    val fill = Array(n) { Path() }
-    val line = Array(n) { Path() }
-    val key = HeadKey()
-}
-
-/** Newest segment of every level gliding in from its predecessor (filled if asked), revealed up to the glide by a clip, with a bright dot at each tip. */
-private fun DrawScope.drawHead(card: Card, p: Pen, yMax: Float, lines: Lines, filled: Boolean, hc: HeadCache) {
-    val f = card.glide()
+/** A dot in the line color at the newest sample of every level. */
+private fun DrawScope.drawTips(card: Card, p: Pen, yMax: Float, lines: Lines) {
     val h = card.fresh()
-    val step = stepX()
-    val bottom = size.height - MARGIN * p.d
-    val x0 = 4f + (h - 2) * step
-    val x1 = x0 + f * step
-    fun y(v: Float) = plotY(v, yMax, p.d)
-    if (hc.key.stale(card.seq, yMax, size.width, size.height)) for (j in 0 until lines.count) {
-        hc.fill[j].rewind(); hc.line[j].rewind()
-        val prev = card.level(h - 2, j)
-        val cur = card.level(h - 1, j)
-        if (prev.isNaN() || cur.isNaN()) continue
-        hc.fill[j].moveTo(x0, bottom); hc.fill[j].lineTo(x0, y(prev)); hc.fill[j].lineTo(x0 + step, y(cur)); hc.fill[j].lineTo(x0 + step, bottom); hc.fill[j].close()
-        hc.line[j].moveTo(x0, y(prev)); hc.line[j].lineTo(x0 + step, y(cur))
-    }
-    clipRect(right = x1) {
-        if (filled) for (j in lines.count - 1 downTo 0) drawPath(hc.fill[j], lines.fill[j])
-        for (j in lines.count - 1 downTo 0) {
-            drawPath(hc.line[j], lines.glow[j], style = p.glow)
-            drawPath(hc.line[j], lines.line[j], style = p.line)
-        }
-    }
+    val x = 4f + (h - 1) * stepX()
     for (j in lines.count - 1 downTo 0) {
-        val prev = card.level(h - 2, j)
-        val cur = card.level(h - 1, j)
-        if (prev.isNaN() || cur.isNaN()) continue
-        val b = Offset(x1, y(prev + (cur - prev) * f))
+        val v = card.level(h - 1, j)
+        if (v.isNaN()) continue
+        val b = Offset(x, plotY(v, yMax, p.d))
         drawCircle(lines.glow[j], 7f * p.d, b)
-        drawCircle(Color.White, 3f * p.d, b)
+        drawCircle(lines.line[j], 3f * p.d, b)
     }
 }
 
 /**
  * Chart of a ring buffer: the write head sweeps left to right and, once it wraps, draws over the previous sweep,
- * which stays visible (dimmed) in the background, also behind the head. Every stack level gets a glowing outline with a bright dot
+ * which stays visible (dimmed) in the background, also behind the head. Every stack level gets a glowing outline with a dot in the line color
  * at the head. filled adds the stacked areas under the lines and a dashed grid with axes; otherwise it is a heart-monitor
- * view on a faint green grid. The newest point glides in from its predecessor over one sample interval, so the head moves
- * smoothly (the chart lags real time by one interval). Grid, completed samples and old sweep live in cached layers
- * (grid on scale change, completed samples once per sample, old sweep once per sweep); each frame only redraws the newest segment, without allocating.
+ * view on a faint green grid. The chart is drawn only when a sample arrives: nothing animates between samples, so the idle CPU and GPU load is near zero
+ * (a 60 fps glide of the newest segment cost 18% of the app's CPU on the SM-T819 against 3% now). The grid and the old sweep live in cached layers (grid on scale change, old sweep once per sweep).
  */
 @Composable
 fun Chart(card: Card, old: Card, filled: Boolean, modifier: Modifier) {
-    val frame = LocalFrame.current
     val d = LocalDensity.current.density
     val p = remember(d) { Pen(d) }
     val m = card.metric
@@ -255,7 +192,6 @@ fun Chart(card: Card, old: Card, filled: Boolean, modifier: Modifier) {
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
     val yMax = remember(card) { card.yMax() }
     val yTicks = remember(yMax, m.max) { card.yTicks(yMax) }
-    val headCache = remember(lines.count) { HeadCache(lines.count) }
 
     // pad so the plot rect (this chart's 4 px / MARGIN dp margins inside) lands on the Grafana chart's: same x axis in every mode
     val sx = (4f / d).dp
@@ -294,21 +230,16 @@ fun Chart(card: Card, old: Card, filled: Boolean, modifier: Modifier) {
 
             // previous sweep, whole, cached and re-recorded once per sweep; the live sweep draws over it
             Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-                if (filled) fillStack(old, p, yMax, 0, SLOTS, lines.oldFill)
-                drawTraces(old, p, yMax, 0, SLOTS, lines.oldGlow, lines.oldLine)
+                if (filled) fillStack(old, p, yMax, 0, SLOTS, lines.oldFillA)
+                drawTraces(old, p, yMax, 0, SLOTS, lines.oldGlowA, lines.oldLineA, dim = true)
             }
 
-            // completed samples of the current sweep, cached
-            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+            // samples of the current sweep and the dots at their tip
+            Canvas(Modifier.fillMaxSize()) {
                 val h = card.fresh()
-                if (filled) fillStack(card, p, yMax, 0, h - 1, lines.fill)
-                drawTraces(card, p, yMax, 0, h - 1, lines.glow, lines.line)
-            }
-
-            // head, redrawn every frame
-            Canvas(Modifier.fillMaxSize().graphicsLayer {}) { // own layer for the same reason
-                frame.longValue
-                drawHead(card, p, yMax, lines, filled, headCache)
+                if (filled) fillStack(card, p, yMax, 0, h, lines.fillA)
+                drawTraces(card, p, yMax, 0, h, lines.glowA, lines.lineA)
+                drawTips(card, p, yMax, lines)
             }
         }
     }
