@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 const val INTERVAL_S = 1.0
 const val WINDOW_MS = 60_000L
 const val SLOTS = (WINDOW_MS / (INTERVAL_S * 1000)).toInt()
-const val SAVE_MS = 5_000L
+const val SAVE_MS = 30_000L // history is also saved in stop(), so a longer gap only risks a killed process
 
 /** cum[j] = running stack total up to and including the j-th chart segment (just its own value when the metric is not stacked). */
 class Sample(val cum: FloatArray)
