@@ -241,9 +241,10 @@ node_hwmon_temp_celsius{chip="nvme_2",sensor="temp12",label="Critical Temperatur
     @org.junit.Test fun fmtUnits() {
         org.junit.Assert.assertEquals("1450 RPM", fmt(1450f, " RPM")); org.junit.Assert.assertEquals("5%", fmt(5f, "%")); org.junit.Assert.assertEquals("2.5 KB/s", fmt(2.5f, " KB/s"))
     }
-    @org.junit.Test fun tempHasNoBarAndNegativeTempIsDropped() {
+    @org.junit.Test fun tempHasNoBarAndBelowMinus100IsDropped() {
         org.junit.Assert.assertFalse(promTemps(mapOf("coretemp" to 45f)).bar); org.junit.Assert.assertFalse(promTemps(emptyMap()).bar)
-        org.junit.Assert.assertTrue(parseProm("node_hwmon_temp_celsius{chip=\"coretemp\"} -5\n").temps.isEmpty())
+        org.junit.Assert.assertEquals(setOf("coretemp"), parseProm("node_hwmon_temp_celsius{chip=\"coretemp\"} -5\n").temps.keys)
+        org.junit.Assert.assertTrue(parseProm("node_hwmon_temp_celsius{chip=\"coretemp\"} -101\n").temps.isEmpty())
     }
     @org.junit.Test fun fanWithoutLabelsHasNoTrailingSpace() {
         org.junit.Assert.assertEquals(setOf("f"), parseProm("node_hwmon_fan_rpm{chip=\"f\"} 5\n").fans.keys)
