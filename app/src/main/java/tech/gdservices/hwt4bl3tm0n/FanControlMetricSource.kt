@@ -83,7 +83,7 @@ private val CPU_MODES = listOf("user", "nice", "system", "idle", "iowait", "irq"
 /** [text] as a number, or null for NaN, Inf, negative and absurd values (the ceiling depends on the series [name]). */
 private fun promValue(name: String, text: String): Double? {
     val max = if (name == TEMP) 150.0 else if (name == FAN) 1e5 else if (name == CPU) MAX_CPU_SECONDS else if (name.startsWith(MEM)) MAX_MEM_BYTES else MAX_COUNTER_BYTES
-    return text.toDoubleOrNull()?.takeIf { it in 0.0..max }
+    return text.toDoubleOrNull()?.takeIf { it in (if (name == TEMP) -100.0 else 0.0)..max } // a temperature can be below 0
 }
 
 /** Name of a fan: its label, else "chip sensor". */
