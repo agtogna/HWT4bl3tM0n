@@ -225,7 +225,7 @@ private fun Dashboard(vm: DashboardViewModel) {
         if (data) DataView(vm.raw, shown, Modifier.weight(1f).fillMaxWidth(), gap)
         if (full) FullView(vm.full, fullText, Modifier.weight(1f).fillMaxWidth())
         for (r in 0 until if (data || full) 0 else rows) Row(Modifier.weight(1f).fillMaxWidth().zIndex(if (drag >= 0 && drag / cols == r) 1f else 0f), gap) {
-            val ids = shown.drop(r * cols).take(cols).joinToString(",") { it.metric.id }
+            val ids = shown.drop(r * cols).take(cols).joinToString(",") { it.metric.id + ":" + it.metric.segments.count { s -> s.legend } } // the legend sizes are part of the key: a row whose legends shrank is measured again, not kept at its tallest
             val rowKey = "${infoKey}_r$r|$ids" // a moved card changes the row's members: measured again, not carried over
             val infoMax = infoMaxes.getOrPut(rowKey) { mutableIntStateOf(prefs.getString("${infoKey}_r$r", null)?.split('|')?.takeIf { it[0] == ids }?.getOrNull(1)?.toIntOrNull() ?: 0) } // saved per row, so a layout is right from the first frame after a restart
             LaunchedEffect(rowKey, infoMax.intValue) { if (infoMax.intValue > 0) prefs.edit().putString("${infoKey}_r$r", "$ids|${infoMax.intValue}").remove(infoKey).apply() } // remove: the old one value per layout
