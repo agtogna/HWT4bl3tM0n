@@ -37,6 +37,7 @@ PowerShell: `$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17...'; .\g
 - Debug APK: `app/build/outputs/apk/debug/` (`app-debug.apk`, plus a copy named `hwt4bl3tm0n-<version>.apk`).
 - `:app:assembleRelease` builds a minified (R8) APK signed with the debug key, for local installs only.
 - Server tests: `node --test server/`.
+- CI: `.github/workflows/ci.yml` runs the debug and release builds, the unit tests and the server tests on every push to `master` and on pull requests; the debug APK and the test reports are kept as run artifacts.
 
 ## PC metrics
 
