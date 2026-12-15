@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "1.0"
+val appVersionName = "1.1"
 
 android {
     namespace = "tech.gdservices.hwt4bl3tm0n"
