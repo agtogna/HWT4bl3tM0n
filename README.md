@@ -38,6 +38,7 @@ PowerShell: `$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17...'; .\g
 - `:app:assembleRelease` builds a minified (R8) APK signed with the debug key, for local installs only.
 - Server tests: `node --test server/`.
 - CI: `.github/workflows/ci.yml` runs the debug and release builds, the unit tests and the server tests on every push to `master` and on pull requests; the debug APK and the test reports are kept as run artifacts.
+- Release: pushing a tag `v*` (`git tag v1.0 && git push origin v1.0`) builds the APK signed with the keystore in the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`, and attaches it to a GitHub Release. Without those variables (local builds) `assembleRelease` keeps using the debug key.
 
 ## PC metrics
 

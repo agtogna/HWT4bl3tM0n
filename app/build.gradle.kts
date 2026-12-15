@@ -15,16 +15,27 @@ android {
         applicationId = "tech.gdservices.hwt4bl3tm0n"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1 // CI: the run number only grows, so every release can update the last
         versionName = appVersionName
         resourceConfigurations += "en" // the Material/AndroidX strings of other languages are never shown
+    }
+    // The release workflow passes the keystore through the environment; nothing secret lives in the repo.
+    val releaseKeystore = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (releaseKeystore != null) create("release") {
+            storeFile = file(releaseKeystore)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("debug") // local use only: installable without a keystore
+            // Without a keystore (local builds, ordinary CI runs) the debug key: installable, but not for distribution.
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
     buildFeatures { compose = true }

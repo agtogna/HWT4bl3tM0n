@@ -5,3 +5,7 @@ local.properties
 *.iml
 .kotlin/
 .superpowers/
+
+# signing keys
+*.jks
+*.keystore
