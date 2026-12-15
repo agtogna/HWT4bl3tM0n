@@ -95,6 +95,6 @@ class DashboardViewModel(private val source: MetricSource, private val store: Ca
     fun stop() {
         metricsJob?.cancel()
         metricsJob = null
-        write(acc) // sync: finishes before the activity can die
+        saves.trySend(acc) // the writer thread saves it: the main thread must not wait on flash or on the writer's lock
     }
 }
