@@ -309,16 +309,33 @@ private fun ownSiteLocalIps(): List<String> = NetworkInterface.getNetworkInterfa
     .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
     .mapNotNull { it.hostAddress }.toList()
 
+/** True when [s] (an error body) ended within 4 KiB and is closed, so its connection can be reused. */
+internal fun drained(s: java.io.InputStream?): Boolean {
+    if (s == null) return true
+    s.use {
+        var left = 4096
+        val buf = ByteArray(512)
+        while (left > 0) {
+            val r = s.read(buf)
+            if (r < 0) return true
+            left -= r
+        }
+    }
+    return false
+}
+
 /** Body of a 200 from [target], null on any failure, other status or a body over [maxChars]. [reuse] puts the socket back in the keep-alive pool after a fully read 200. */
 private fun httpGet(target: String, reuse: Boolean, maxChars: Int): String? = try {
     val c = URL(target).openConnection() as HttpURLConnection
     c.connectTimeout = 1000; c.readTimeout = 1000
     c.instanceFollowRedirects = false // a probed host must not make the tablet GET other addresses
     val abort = watchdog.schedule({ c.disconnect() }, FETCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
-    var pooled = false // the socket goes back to the pool only after a fully read 200; every other path disconnects
+    var pooled = false // the socket goes back to the pool only after a fully read response; every other path disconnects
     try {
-        if (c.responseCode != 200) null
-        else c.inputStream.bufferedReader().use { r -> readCapped(r, maxChars) }?.also { pooled = reuse }
+        if (c.responseCode != 200) { // a 404 (no /metrics_full, no compact) is drained and its socket kept: a new connect costs radio time
+            pooled = reuse && drained(c.errorStream)
+            null
+        } else c.inputStream.bufferedReader().use { r -> readCapped(r, maxChars) }?.also { pooled = reuse }
     } finally { abort.cancel(false); if (!pooled) c.disconnect() }
 } catch (e: Exception) { null }
 
