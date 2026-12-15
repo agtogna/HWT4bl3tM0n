@@ -2,6 +2,18 @@
 
 Tablet dashboard: an Android app (Kotlin, Jetpack Compose) showing live metrics of a PC. Tap the screen to cycle through the views: stacked (filled) chart, ECG chart, Grafana-style time series, slices, the raw data and mapping, and (when the server has `/metrics_full`) a scrolling page of every line it serves.
 
+## Screenshots
+
+Tap the screen to go to the next view (SM-T819 in portrait, live data from a PC).
+
+| Filled | ECG | Grafana |
+|---|---|---|
+| <img src="docs/screenshots/filled.png" width="260"> | <img src="docs/screenshots/ecg.png" width="260"> | <img src="docs/screenshots/grafana.png" width="260"> |
+
+| Slices | Data | Full |
+|---|---|---|
+| <img src="docs/screenshots/slices.png" width="260"> | <img src="docs/screenshots/data.png" width="260"> | <img src="docs/screenshots/full.png" width="260"> |
+
 ## Build requirements
 
 - **JDK 17.** Gradle 8.10.2 (wrapper) fails with newer JDKs (25 and 27 give a bare version string as the error). Point `JAVA_HOME` at a 17 install.
