@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Gradle, AGP, Kotlin and Compose each accept only a range of the others (see README), so one grouped
+  # PR per week: check it builds and runs on the tablet before merging, and do not merge it piecemeal.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      gradle:
+        patterns: ["*"]
