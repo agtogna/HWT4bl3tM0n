@@ -15,6 +15,19 @@ class DashboardTest {
         return cards.single()
     }
 
+    @Test fun liveNeedsOneReadableMetric() {
+        assertEquals(false, isLive(emptyList()))
+        assertEquals(false, isLive(listOf(metric(null, two), metric(null, two))))
+        assertEquals(true, isLive(listOf(metric(null, two), metric(0f, two))))
+    }
+
+    @Test fun drainedOnlyWhenBodyEndsWithin4KiB() {
+        assertEquals(true, drained(null))
+        assertEquals(true, drained(ByteArray(0).inputStream()))
+        assertEquals(true, drained(ByteArray(100).inputStream()))
+        assertEquals(false, drained(ByteArray(5000).inputStream()))
+    }
+
     @Test fun firstSampleWritesSlotZeroWithStackedLevels() {
         val c = feed(metric(30f, two))
         assertEquals(1, c.head)

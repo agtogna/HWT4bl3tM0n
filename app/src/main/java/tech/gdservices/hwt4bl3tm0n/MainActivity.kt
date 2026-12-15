@@ -75,11 +75,17 @@ import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal val Pixel = FontFamily(Font(R.font.boldpixels))
@@ -124,6 +130,10 @@ private fun Name(m: Metric, size: TextUnit) {
     }
 }
 
+private const val BRIGHTNESS = 0.25f // window brightness 0..1 (the system value is not changed)
+private const val OFFLINE_SLEEP_MS = 3 * 60_000L // no readable metric for this long: stop holding the screen on
+private val CARD_BG = Color(0xFF141414) // near black: an AMOLED pixel at 0 draws nothing, and the cards still show against the black background
+
 private enum class Mode { FILLED, ECG, GRAFANA, SLICES, DATA, FULL }
 
 class MainActivity : ComponentActivity() {
@@ -137,13 +147,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.also { it.screenBrightness = BRIGHTNESS } // a glanceable dashboard: the screen is the biggest battery cost
+        // host down for OFFLINE_SLEEP_MS: stop holding the screen on, the system timeout takes over; a reading (or the next resume) holds it again
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                vm.live.collectLatest { live ->
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    if (!live) { delay(OFFLINE_SLEEP_MS); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                }
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(colorScheme = darkColorScheme(background = Color.Black, surface = Color.Black, surfaceVariant = CARD_BG, surfaceContainerHighest = CARD_BG)) {
                 Dashboard(vm)
             }
         }

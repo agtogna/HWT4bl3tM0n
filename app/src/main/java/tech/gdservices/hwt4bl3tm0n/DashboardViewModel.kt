@@ -47,12 +47,18 @@ internal fun nextCards(acc: List<Card>, list: List<Metric>, t: Long): List<Card>
     Card(m, segs, slots, c.head, t, c.seq, hi, peaksOf(old?.peaks.orEmpty(), m.segments))
 }
 
+/** True when at least one metric of a sample is readable. */
+internal fun isLive(list: List<Metric>) = list.any { it.value != null }
+
 class DashboardViewModel(private val source: MetricSource, private val store: CardStore? = null) : ViewModel() {
     private var acc = store?.load().orEmpty()
     private val _cards = MutableStateFlow<List<Card>>(emptyList())
     val cards: StateFlow<List<Card>> = _cards.asStateFlow()
     val raw: StateFlow<List<String>> get() = source.raw
     val full: StateFlow<List<String>?> get() = source.full
+    private val _live = MutableStateFlow(true)
+    /** False while no metric of the last sample was readable (host down or scan gave up): the activity then lets the screen sleep. */
+    val live: StateFlow<Boolean> = _live.asStateFlow()
     fun wantFull(on: Boolean) = source.wantFull(on)
     private var metricsJob: Job? = null
     private var lastSave = 0L
@@ -77,6 +83,7 @@ class DashboardViewModel(private val source: MetricSource, private val store: Ca
             source.metrics().collect { list ->
                 acc = nextCards(acc, list, SystemClock.uptimeMillis())
                 _cards.value = acc
+                _live.value = isLive(list)
                 // save only while samples arrive, at most every SAVE_MS
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastSave >= SAVE_MS) { lastSave = now; saves.trySend(acc) }
