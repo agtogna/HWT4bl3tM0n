@@ -191,6 +191,7 @@ private fun Dashboard(vm: DashboardViewModel) {
     val modes = if (fullOffered) Mode.entries else Mode.entries - Mode.FULL // the server serves /metrics_full: its page is in the tap cycle
     val cur = modes[mode.coerceAtMost(modes.lastIndex)]
     LaunchedEffect(cur) { vm.wantFull(cur == Mode.FULL) }
+    LaunchedEffect(modes.size) { mode = mode.coerceAtMost(modes.lastIndex) } // the FULL page is gone: stay on the page shown, so it does not come back by itself
     val slices = cur == Mode.SLICES
     // slices: one row of vertical slices in landscape, one column of horizontal strips in portrait
     val (cols, rows) = if (slices) (if (landscape) maxOf(cards.size, 1) to 1 else 1 to maxOf(cards.size, 1)) else gridSize(cards.size, landscape)
