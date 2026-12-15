@@ -1,6 +1,6 @@
 # HWT4bl3tM0n
 
-Tablet dashboard: an Android app (Kotlin, Jetpack Compose) showing live metrics of a PC. Tap the screen to cycle through the views: stacked (filled) chart, ECG chart, Grafana-style time series, slices, the raw data and mapping, and (when the server has `/metrics_full`) a scrolling page of every line it serves.
+Tablet dashboard: an Android app (Kotlin, Jetpack Compose) showing live metrics of a PC, read via unprotected HTTP (see  [agtogna/fancontrolPromServer](https://github.com/agtogna/fancontrolPromServer) which exports this data as a plugin for [FanControl](https://getfancontrol.com/)). Tap the screen to cycle through the views: stacked (filled) chart, ECG chart, Grafana-style time series, slices, the raw data and mapping, and (when the server has `/metrics_full`) a scrolling page of every line it serves.
 
 ## Screenshots
 
@@ -40,10 +40,18 @@ PowerShell: `$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17...'; .\g
 
 ## PC metrics
 
-The dashboard shows the PC's CPU, MEM, DISK, NET, TEMP and FAN, read over HTTP from a small Prometheus-text server. The tablet's own metrics are not shown.
+The dashboard shows the PC's CPU, MEM, DISK, NET, TEMP and FAN. The tablet's own metrics are not shown. The app does not read any sensor itself: it polls an HTTP server on the PC with plain `GET` requests, once a second, at `http://<pc>:9117/metrics_compact` (the series keys come once from `/metrics_layout`; `/metrics` is the fallback and `/metrics_full` feeds the last page). The bodies are [Prometheus](https://prometheus.io) text, and 9117 is the only port the app scans.
 
-1. On the PC: `node server/metrics-server.js` (port 9117, the only port the app scans). The FanControl plugin serving the schema in `METRICS_SCHEMA.md` on 9117 works as well. No fan sensors? `FAKE_FANS=1` fakes two fans for testing.
-2. Let port 9117/tcp through the PC's firewall if it blocks it (Fedora's default zone already allows ports 1025 and up; on Windows allow Node in Windows Defender Firewall).
+### Where the readings come from
+
+- **FanControl plugin (the intended source).** [agtogna/fancontrolPromServer](https://github.com/agtogna/fancontrolPromServer) is a plugin for [FanControl](https://github.com/Rem0o/FanControl.Releases) (Rem0o, Windows) that serves FanControl's own sensors: the temperatures behind each fan curve, custom and mix sensors, fan RPM, and the LibreHardwareMonitor CPU, memory, storage and network readings. It is unofficial: it finds FanControl's engine by reflection, so a FanControl update can break it (tested on FanControl 0.286 and 0.288, Windows 11). Its README covers building it, installing the DLL into FanControl's `Plugins` folder and checking it with `curl http://127.0.0.1:9117/metrics`.
+- **`server/metrics-server.js` (a stand-in).** A zero-dependency Node server in this repo that follows the same schema from the PC's `/proc` and hwmon data, so it runs on Linux only. Use it to try the app without FanControl, or on a PC that has none. It implements only part of the schema (see `AGENTS.md`). No fan sensors? `FAKE_FANS=1 node server/metrics-server.js` fakes two fans for testing.
+- **The schema.** `METRICS_SCHEMA.md` is a copy of the plugin repo's file of the same name: endpoints (`/metrics`, `/metrics_full`, `/metrics_layout`, `/metrics_compact`), metric names, labels and units. The plugin repo is the source of truth; edit it there and copy it back.
+
+### Set up
+
+1. On the PC, run one of the two sources above, so that `http://<pc>:9117/metrics` answers (9117 is the only port the app scans).
+2. Let port 9117/tcp reach the PC. The plugin listens on all interfaces, which on Windows needs a one-time URL reservation (`netsh http add urlacl`) and a firewall rule; the plugin's README has the exact commands. For the Node server: Fedora's default zone already allows ports 1025 and up.
 3. Put tablet and PC on the same network.
 
 How the app finds and polls the server:
@@ -56,4 +64,6 @@ How the app finds and polls the server:
 
 ## Credits
 
-Card icons: [pixelarticons](https://github.com/halfmage/pixelarticons) by Gerrit Halfmann, MIT license (see `NOTICE`). Font and other third-party material: `THIRD_PARTY_LICENSES.md`.
+- Font: [BoldPixels](https://yukipixels.itch.io/boldpixels) by Yūki ([@YukiPixels](https://yukipixels.itch.io/)), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), used unmodified (`app/src/main/res/font/boldpixels.ttf`).
+- Card icons: [pixelarticons](https://github.com/halfmage/pixelarticons) by Gerrit Halfmann, MIT license (see `NOTICE`).
+- Libraries and the full license texts: `THIRD_PARTY_LICENSES.md`.
