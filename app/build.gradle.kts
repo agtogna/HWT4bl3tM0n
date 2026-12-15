@@ -2,7 +2,6 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -10,7 +9,7 @@ val appVersionName = "1.0"
 
 android {
     namespace = "tech.gdservices.hwt4bl3tm0n"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "tech.gdservices.hwt4bl3tm0n"
         minSdk = 24
@@ -43,7 +42,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
 
 // Release only: no Intrinsics null checks on parameters and calls (the app has no public API), they cost in the per-sample draw loops.

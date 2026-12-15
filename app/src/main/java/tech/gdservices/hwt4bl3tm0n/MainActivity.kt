@@ -389,7 +389,7 @@ private fun MetricCard(card: Card, old: Card, modifier: Modifier, compact: Boole
                 // a long name is cut, never the value after it
                 @Composable fun Item(w: Modifier, name: String, value: String, c: Color) = Row(w) {
                     val size = if (compact) 14.sp else 18.sp; val line = if (compact) 16.sp else 20.sp
-                    Text(name, Modifier.weight(1f, fill = false), c, size, fontFamily = Pixel, lineHeight = line, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name, Modifier.weight(1f, fill = false), c, fontSize = size, fontFamily = Pixel, lineHeight = line, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(" $value", color = c, fontSize = size, fontFamily = Pixel, lineHeight = line, maxLines = 1, softWrap = false)
                 }
                 val listed = m.segments.filter { it.legend }
