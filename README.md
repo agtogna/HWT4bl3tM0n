@@ -8,6 +8,12 @@ Tablet dashboard: an Android app (Kotlin, Jetpack Compose) showing live metrics 
 - **Android SDK** with platform `android-35` (`compileSdk = 35`; `minSdk = 24`, `targetSdk = 34`) and build-tools 34.0.0. Set `sdk.dir` in `local.properties` (not committed) or `ANDROID_HOME`. On Windows `local.properties` uses forward slashes and an escaped colon: `sdk.dir=C\:/Users/<you>/AppData/Local/Android/Sdk`.
 - Gradle needs no install: use `./gradlew` (`gradlew.bat` on Windows).
 
+### Why these versions
+
+- **`minSdk = 24` (Android 7.0).** The target is an old Samsung tablet (SM-T819, API 24) that gets no newer Android. The app has to run there, so its APIs and libraries are limited to what API 24 supports, and the drawing code is written for Android 7's renderer (see "Conventions" in `AGENTS.md`: no `drawPath`, no per-frame animation).
+- **`targetSdk = 34`, `compileSdk = 35`.** Raising `targetSdk` turns on newer-Android behavior changes that the tablet never gets and nothing here needs; it is not a reason to move it.
+- **JDK 17, Gradle 8.10.2, AGP 8.7.3, Kotlin 2.0.21, Compose BOM 2024.10.01.** One toolchain set that is known to build and run on the tablet (`gradle/libs.versions.toml`, `gradle/wrapper/gradle-wrapper.properties`). They are pinned on purpose: Gradle, AGP, Kotlin and Compose each only accept a range of the others, and the wrapper rejects newer JDKs, so bump them together and re-test on the tablet rather than one by one.
+
 ## Build and test
 
 ```bash
