@@ -50,10 +50,13 @@ tasks.withType<KotlinCompile>().configureEach {
 }
 
 // Copy the debug APK under the project name after assembly; the original stays so installDebug still finds it.
+// The values are taken at configuration time: the configuration cache cannot serialise a Project or the script inside doLast.
 tasks.matching { it.name == "assembleDebug" }.configureEach {
+    val apkDir = layout.buildDirectory.dir("outputs/apk/debug")
+    val copyName = "hwt4bl3tm0n-$appVersionName.apk"
     doLast {
-        val apkDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
-        File(apkDir, "app-debug.apk").copyTo(File(apkDir, "hwt4bl3tm0n-$appVersionName.apk"), overwrite = true)
+        val dir = apkDir.get().asFile
+        File(dir, "app-debug.apk").copyTo(File(dir, copyName), overwrite = true)
     }
 }
 
