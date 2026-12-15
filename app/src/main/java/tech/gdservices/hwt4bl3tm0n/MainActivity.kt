@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import java.io.File
+import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -110,14 +111,14 @@ private fun rate(v: Float, unit: String, ref: Float): Pair<Float, String>? {
 }
 
 internal fun fmt(v: Float, unit: String, ref: Float = v): String {
-    rate(v, unit, ref)?.let { (x, u) -> return "%.1f %s".format(x, u) }
-    return if (unit == "%") "%.0f%%".format(v) else if (unit == " RPM") "%.0f%s".format(v, unit) else "%.1f%s".format(v, unit)
+    rate(v, unit, ref)?.let { (x, u) -> return "%.1f %s".format(Locale.ROOT, x, u) } // Locale.ROOT: a decimal comma would break the number/unit split in MetricCard
+    return if (unit == "%") "%.0f%%".format(Locale.ROOT, v) else if (unit == " RPM") "%.0f%s".format(Locale.ROOT, v, unit) else "%.1f%s".format(Locale.ROOT, v, unit)
 }
 
 /** y-axis tick label: whole number (one decimal when not whole), unit on a second line to keep the axis narrow; none for %. [ref] is the axis maximum, so every tick shares one unit; [withUnit] false for the number alone. */
 internal fun fmtAxis(v: Float, unit: String, ref: Float = v, withUnit: Boolean = true): String {
     val (x, u) = if (unit == "%") v to "" else rate(v, unit, ref) ?: (v to unit.trim())
-    val n = (if (x == Math.rint(x.toDouble()).toFloat()) "%.0f" else "%.1f").format(x)
+    val n = (if (x == Math.rint(x.toDouble()).toFloat()) "%.0f" else "%.1f").format(Locale.ROOT, x)
     return if (withUnit && u.isNotEmpty()) "$n\n$u" else n
 }
 
